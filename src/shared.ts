@@ -1,0 +1,49 @@
+export const COLUMNS = ['ready', 'waiting', 'in_progress', 'blocked', 'deferred', 'other', 'done'] as const;
+export type Column = (typeof COLUMNS)[number];
+
+export type Store = {
+  store: string;
+  prefix: string;
+  directories: string[];
+};
+
+export type BeadSummary = {
+  id: string;
+  title: string;
+  status: string;
+  column: Column;
+  priority: number | null;
+  type: string;
+  labels: string[];
+  human: boolean;
+  assignee: string | null;
+  sessionId: string | null;
+  workers: string[];
+  waitingOn: string[];
+  next: string | null;
+  commentCount: number;
+  updatedAt: string | null;
+  closedAt: string | null;
+};
+
+export type Dependency = { id: string; type: string; title: string | null; status: string | null };
+
+export type Comment = { author: string; text: string; createdAt: string };
+
+export type BeadDetail = BeadSummary & {
+  description: string;
+  notes: string;
+  closeReason: string | null;
+  dependsOn: Dependency[];
+  dependents: Dependency[];
+  comments: Comment[];
+};
+
+export type BoardResponse = {
+  store: string;
+  version: string;
+  beads: BeadSummary[];
+  olderDone: number;
+};
+
+export type ChangedEvent = { store: string; version: string };

@@ -1,0 +1,418 @@
+import { connectHost, type GuestProject, type GuestSessionRecord, type HostReadyContext } from '@openchamber/sdk';
+import { applyHostReady, mountBanner, mountEmpty, mountSearchField, mountSelect, mountSpinner, mountTabs } from '@openchamber/sdk/ui';
+import { COLUMNS, type BeadDetail, type BeadSummary, type BoardResponse, type ChangedEvent, type Column, type Store } from '../shared.ts';
+import { openDetail, sessionLine } from './detail.ts';
+import { age, el } from './dom.ts';
+import { stringsFor, type Strings } from './i18n.ts';
+import { indexSessions, stateOf, type SessionIndex } from './sessions.ts';
+import { injectStyles } from './styles.ts';
+
+const ALL = 'all';
+const VERSION_CHECK_MS = 4 * 60_000;
+const ALWAYS_SHOWN: Column[] = ['ready', 'waiting', 'in_progress', 'blocked', 'done'];
+
+const host = connectHost();
+
+type Item = { store: Store; bead: BeadSummary };
+
+const state = {
+  t: stringsFor('en') as Strings,
+  locale: 'en',
+  phone: false,
+  directory: null as string | null,
+  projects: [] as GuestProject[],
+  stores: null as Store[] | null,
+  labels: new Map<string, string>(),
+  selection: null as string | null,
+  boards: new Map<string, BoardResponse>(),
+  loading: new Set<string>(),
+  errors: new Map<string, string>(),
+  sessionLists: new Map<string, GuestSessionRecord[]>(),
+  sessionUnsubs: new Map<string, () => void>(),
+  sessionIndex: indexSessions([]) as SessionIndex,
+  query: '',
+  doneOpen: false,
+  tab: 'in_progress' as Column,
+  updatedAt: null as Date | null,
+};
+
+const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+const call = async <T>(method: 'GET' | 'POST', path: string, extra: { query?: Record<string, string>; body?: unknown } = {}): Promise<T> => {
+  const res = await host.serviceRequest({
+    method,
+    path,
+    ...(extra.query !== undefined ? { query: extra.query } : {}),
+    ...(extra.body !== undefined ? { body: JSON.stringify(extra.body) } : {}),
+  });
+  let json: unknown = null;
+  try {
+    json = JSON.parse(res.body);
+  } catch {
+    json = null;
+  }
+  if (res.status !== 200) {
+    const text = (json as { message?: unknown } | null)?.message;
+    throw new Error(typeof text === 'string' ? text : `Service answered ${res.status}`);
+  }
+  return json as T;
+};
+
+const displayed = (): Store[] => {
+  const stores = state.stores ?? [];
+  return state.selection === ALL ? stores : stores.filter((s) => s.store === state.selection);
+};
+
+const labelFor = (store: Store): string => {
+  const parent = store.store.replace(/\/\.beads\/?$/, '');
+  const project = state.projects.find((p) => p.directory === parent) ?? state.projects.find((p) => store.directories.includes(p.directory));
+  return project?.name ?? parent.split('/').pop() ?? store.prefix;
+};
+
+const mount = (root: Element): void => {
+  injectStyles();
+  const app = el('div', 'bd');
+  const toolbar = el('div', 'bd-toolbar');
+  const projectSlot = el('div', 'bd-project');
+  const searchSlot = el('div', 'bd-search');
+  const updated = el('span', 'bd-updated');
+  toolbar.append(projectSlot, searchSlot, updated);
+  const tabsSlot = el('div', 'bd-tabs');
+  const notice = el('div');
+  const board = el('div', 'bd-board');
+  app.append(toolbar, tabsSlot, notice, board);
+  root.append(app);
+
+  const projectSelect = mountSelect(projectSlot, {
+    value: ALL,
+    options: [],
+    searchable: true,
+    onChange: (id) => {
+      state.selection = id;
+      projectSelect.update({ value: id });
+      void ensureBoards();
+      render();
+    },
+  });
+  const search = mountSearchField(searchSlot, {
+    value: '',
+    placeholder: state.t.search,
+    onChange: (value) => {
+      state.query = value;
+      search.update({ value });
+      render();
+    },
+  });
+  const tabs = mountTabs(tabsSlot, {
+    items: [],
+    activeId: state.tab,
+    onChange: (id) => {
+      state.tab = id as Column;
+      render();
+    },
+  });
+
+  let closeDetail: (() => void) | null = null;
+  const showBead = (item: Item): void => {
+    closeDetail?.();
+    closeDetail = openDetail(item.bead, {
+      t: state.t,
+      locale: state.locale,
+      sessions: () => state.sessionIndex,
+      load: () => call<{ bead: BeadDetail }>('GET', '/bead', { query: { store: item.store.store, id: item.bead.id } }).then((r) => r.bead),
+      openSession: (id) => host.openSession(id),
+      openBead: (id) => {
+        const found = items().find((i) => i.bead.id === id);
+        if (found !== undefined) showBead(found);
+      },
+    });
+  };
+
+  const items = (): Item[] => {
+    const out: Item[] = [];
+    for (const store of displayed()) for (const bead of state.boards.get(store.store)?.beads ?? []) out.push({ store, bead });
+    return out;
+  };
+
+  const visible = (): Item[] => {
+    const query = state.query.trim().toLowerCase();
+    if (query === '') return items();
+    return items().filter(({ bead }) => bead.id.toLowerCase().includes(query) || bead.title.toLowerCase().includes(query));
+  };
+
+  const card = (item: Item, showStore: boolean): HTMLElement => {
+    const { bead } = item;
+    const node = el('button', bead.human && bead.column !== 'done' ? 'bd-card is-human' : 'bd-card');
+    node.type = 'button';
+    node.addEventListener('click', () => showBead(item));
+    const meta = el('div', 'bd-meta');
+    meta.append(el('span', 'bd-id', bead.id));
+    if (bead.priority !== null) meta.append(el('span', undefined, `P${bead.priority}`));
+    if (bead.type !== '') meta.append(el('span', undefined, bead.type));
+    if (showStore) meta.append(el('span', 'bd-chip', state.labels.get(item.store.store) ?? item.store.prefix));
+    if (bead.human && bead.column !== 'done') meta.append(el('span', 'bd-chip', state.t.decision));
+    meta.append(el('span', undefined, age(bead.column === 'done' ? bead.closedAt : bead.updatedAt)));
+    node.append(meta, el('div', 'bd-title', bead.title));
+    if (bead.column !== 'done') {
+      const session = sessionLine(state.t, state.sessionIndex, bead);
+      if (session !== null) node.append(session);
+      if (bead.next !== null) node.append(el('div', 'bd-next', `${state.t.next}: ${bead.next}`));
+    }
+    return node;
+  };
+
+  // Session snapshots arrive on every tool call; redraw only when a state shown on a card changed.
+  let sessionKey = '';
+  const renderIfSessionsChanged = (): void => {
+    const parts: string[] = [];
+    for (const { bead } of items()) {
+      if (bead.column === 'done') continue;
+      for (const id of bead.sessionId === null ? bead.workers : [bead.sessionId, ...bead.workers]) parts.push(`${id}:${stateOf(state.sessionIndex, id)}`);
+    }
+    const key = parts.join(',');
+    if (key === sessionKey) return;
+    sessionKey = key;
+    render();
+  };
+
+  const olderDone = (): number => displayed().reduce((sum, s) => sum + (state.boards.get(s.store)?.olderDone ?? 0), 0);
+
+  const render = (): void => {
+    const t = state.t;
+    const stores = state.stores;
+    projectSelect.update({
+      value: state.selection ?? ALL,
+      options: [{ id: ALL, label: t.allProjects }, ...(stores ?? []).map((s) => ({ id: s.store, label: state.labels.get(s.store) ?? s.prefix, hint: s.prefix }))],
+    });
+    updated.textContent = state.updatedAt === null ? '' : `${t.updated} ${state.updatedAt.toLocaleTimeString(state.locale, { hour: '2-digit', minute: '2-digit' })}`;
+
+    notice.replaceChildren();
+    const errors = displayed().filter((s) => state.errors.has(s.store));
+    for (const store of errors) {
+      mountBanner(notice, {
+        tone: 'error',
+        title: `${t.loadFailed}: ${state.labels.get(store.store) ?? store.prefix}`,
+        body: state.errors.get(store.store),
+        action: { label: t.retry, onClick: () => void loadBoard(store.store) },
+      });
+    }
+
+    const scroll = { left: board.scrollLeft, top: board.scrollTop, lists: new Map<string, number>() };
+    for (const list of board.querySelectorAll<HTMLElement>('[data-column] .bd-cards')) {
+      scroll.lists.set(list.closest<HTMLElement>('[data-column]')?.dataset.column ?? '', list.scrollTop);
+    }
+    const restore = (): void => {
+      board.scrollLeft = scroll.left;
+      board.scrollTop = scroll.top;
+      for (const list of board.querySelectorAll<HTMLElement>('[data-column] .bd-cards')) {
+        list.scrollTop = scroll.lists.get(list.closest<HTMLElement>('[data-column]')?.dataset.column ?? '') ?? 0;
+      }
+    };
+
+    board.replaceChildren();
+    if (stores === null) {
+      const center = el('div', 'bd-center');
+      mountSpinner(center, { label: t.loading });
+      board.append(center);
+      tabsSlot.hidden = true;
+      return;
+    }
+    if (stores.length === 0) {
+      mountEmpty(board, { title: t.noStores, body: t.noStoresBody });
+      tabsSlot.hidden = true;
+      return;
+    }
+    const pending = displayed().some((s) => !state.boards.has(s.store) && !state.errors.has(s.store));
+    if (pending && items().length === 0) {
+      const center = el('div', 'bd-center');
+      mountSpinner(center, { label: t.loading });
+      board.append(center);
+      tabsSlot.hidden = true;
+      return;
+    }
+
+    const groups = new Map<Column, Item[]>(COLUMNS.map((c) => [c, []]));
+    for (const item of visible()) groups.get(item.bead.column)?.push(item);
+    const columns = COLUMNS.filter((c) => ALWAYS_SHOWN.includes(c) || (groups.get(c)?.length ?? 0) > 0);
+    const showStore = state.selection === ALL;
+
+    if (state.phone) {
+      tabsSlot.hidden = false;
+      if (!columns.includes(state.tab)) state.tab = 'in_progress';
+      tabs.update({ activeId: state.tab, items: columns.map((c) => ({ id: c, label: t.columns[c], count: groups.get(c)?.length ?? 0 })) });
+      const list = el('div', 'bd-single');
+      const chosen = groups.get(state.tab) ?? [];
+      if (chosen.length === 0) list.append(el('div', 'bd-none', t.empty));
+      for (const item of chosen) list.append(card(item, showStore));
+      if (state.tab === 'done' && olderDone() > 0) list.append(el('div', 'bd-more', t.olderDone(olderDone())));
+      board.append(list);
+      restore();
+      return;
+    }
+
+    tabsSlot.hidden = true;
+    const row = el('div', 'bd-columns');
+    for (const column of columns) {
+      const list = groups.get(column) ?? [];
+      const collapsed = column === 'done' && !state.doneOpen;
+      const section = el('section', collapsed ? 'bd-column is-collapsed' : 'bd-column');
+      section.dataset.column = column;
+      const head = el('div', 'bd-column-head');
+      const name = el('span', undefined, t.columns[column]);
+      name.append(el('span', 'bd-count', String(list.length)));
+      head.append(name);
+      if (column === 'done') {
+        const toggle = el('button', 'bd-toggle', collapsed ? t.show : t.hide);
+        toggle.type = 'button';
+        toggle.addEventListener('click', () => {
+          state.doneOpen = !state.doneOpen;
+          render();
+        });
+        head.append(toggle);
+      }
+      section.append(head);
+      if (!collapsed) {
+        const cards = el('div', 'bd-cards');
+        if (list.length === 0) cards.append(el('div', 'bd-none', t.empty));
+        for (const item of list) cards.append(card(item, showStore));
+        if (column === 'done' && olderDone() > 0) cards.append(el('div', 'bd-more', t.olderDone(olderDone())));
+        section.append(cards);
+      }
+      row.append(section);
+    }
+    board.append(row);
+    restore();
+  };
+
+  const loadBoard = async (store: string): Promise<void> => {
+    if (state.loading.has(store)) return;
+    state.loading.add(store);
+    try {
+      const next = await call<BoardResponse>('GET', '/board', { query: { store } });
+      state.boards.set(store, next);
+      state.errors.delete(store);
+      state.updatedAt = new Date();
+    } catch (e) {
+      state.errors.set(store, message(e));
+    } finally {
+      state.loading.delete(store);
+      render();
+    }
+  };
+
+  const ensureBoards = async (): Promise<void> => {
+    await Promise.all(displayed().filter((s) => !state.boards.has(s.store)).map((s) => loadBoard(s.store)));
+  };
+
+  const checkVersions = async (): Promise<void> => {
+    if (state.stores === null) return;
+    try {
+      const { versions } = await call<{ versions: Record<string, string> }>('GET', '/versions');
+      for (const store of displayed()) {
+        const loaded = state.boards.get(store.store);
+        if (loaded === undefined || versions[store.store] === undefined || versions[store.store] !== loaded.version) void loadBoard(store.store);
+      }
+    } catch {
+      // The service may have restarted and lost its store list; listing again re-registers the watchers.
+      await refreshStores();
+    }
+  };
+
+  const syncSessions = (): void => {
+    const wanted = new Set<string>();
+    for (const store of state.stores ?? []) {
+      for (const project of state.projects) if (store.directories.includes(project.directory)) wanted.add(project.id);
+    }
+    for (const [id, stop] of state.sessionUnsubs) {
+      if (wanted.has(id)) continue;
+      stop();
+      state.sessionUnsubs.delete(id);
+      state.sessionLists.delete(id);
+    }
+    for (const id of wanted) {
+      if (state.sessionUnsubs.has(id)) continue;
+      state.sessionUnsubs.set(id, () => undefined);
+      host
+        .onSessions(id, (snapshot) => {
+          state.sessionLists.set(id, snapshot.sessions);
+          state.sessionIndex = indexSessions(state.sessionLists.values());
+          renderIfSessionsChanged();
+        })
+        .then((stop) => {
+          if (state.sessionUnsubs.has(id)) state.sessionUnsubs.set(id, stop);
+          else stop();
+        })
+        .catch(() => state.sessionUnsubs.delete(id));
+    }
+  };
+
+  const refreshStores = async (): Promise<void> => {
+    try {
+      const { stores } = await call<{ stores: Store[] }>('POST', '/stores', { body: { directories: state.projects.map((p) => p.directory) } });
+      state.stores = stores;
+      state.labels = new Map(stores.map((s) => [s.store, labelFor(s)]));
+      if (state.selection === null || (state.selection !== ALL && !stores.some((s) => s.store === state.selection))) {
+        const current = stores.find((s) => state.directory !== null && s.directories.includes(state.directory));
+        state.selection = current?.store ?? ALL;
+      }
+      syncSessions();
+      render();
+      await ensureBoards();
+    } catch (e) {
+      state.stores = [];
+      notice.replaceChildren();
+      mountBanner(notice, { tone: 'error', title: state.t.loadFailed, body: message(e), action: { label: state.t.retry, onClick: () => void refreshStores() } });
+    }
+  };
+
+  host.onServiceEvent(({ topic, data }) => {
+    if (topic !== 'changed') return;
+    const { store, version } = data as ChangedEvent;
+    const loaded = state.boards.get(store);
+    if (loaded !== undefined && loaded.version === version) return;
+    if (displayed().some((s) => s.store === store)) void loadBoard(store);
+    else state.boards.delete(store);
+  });
+
+  let projectKey = '';
+  void host
+    .onProjects((snapshot) => {
+      if (snapshot.state === 'loading' && snapshot.projects.length === 0) return;
+      state.projects = snapshot.projects;
+      const key = snapshot.projects.map((p) => p.directory).sort().join('\n');
+      if (key === projectKey) return;
+      projectKey = key;
+      void refreshStores();
+    })
+    .catch((e: unknown) => mountBanner(notice, { tone: 'error', title: state.t.loadFailed, body: message(e) }));
+
+  setInterval(() => {
+    if (document.visibilityState === 'visible') void checkVersions();
+  }, VERSION_CHECK_MS);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') void checkVersions();
+  });
+
+  rerender = () => {
+    search.update({ placeholder: state.t.search });
+    render();
+  };
+  render();
+};
+
+let rerender: (() => void) | null = null;
+
+host.onReady((ctx: HostReadyContext) => {
+  applyHostReady(ctx, document.documentElement);
+  const phone = ctx.device?.formFactor === 'phone';
+  const locale = ctx.locale || 'en';
+  const changed = phone !== state.phone || locale !== state.locale;
+  state.phone = phone;
+  state.locale = locale;
+  state.t = stringsFor(locale);
+  state.directory = ctx.directory;
+  if (rerender === null) {
+    const root = document.querySelector('#root');
+    if (root !== null) mount(root);
+  } else if (changed) rerender();
+});
