@@ -26,13 +26,25 @@ const loading = new Map<string, Promise<Cache>>();
 const watched = new Map<string, Watched>();
 let bdBin: string | null = null;
 
-const run = (bin: string, args: string[], cwd: string): Promise<string> =>
-  new Promise((resolve, reject) => {
-    execFile(bin, args, { cwd, maxBuffer: 256 * 1024 * 1024, timeout: 60_000 }, (error, stdout, stderr) => {
-      if (error) reject(new Error(String(stderr).trim() || error.message));
-      else resolve(String(stdout));
+const BD_PARALLEL = 3;
+let active = 0;
+const queue: (() => void)[] = [];
+
+const run = async (bin: string, args: string[], cwd: string): Promise<string> => {
+  if (active >= BD_PARALLEL) await new Promise<void>((resolve) => queue.push(resolve));
+  active += 1;
+  try {
+    return await new Promise((resolve, reject) => {
+      execFile(bin, args, { cwd, maxBuffer: 256 * 1024 * 1024, timeout: 60_000 }, (error, stdout, stderr) => {
+        if (error) reject(new Error(String(stderr).trim() || error.message));
+        else resolve(String(stdout));
+      });
     });
-  });
+  } finally {
+    active -= 1;
+    queue.shift()?.();
+  }
+};
 
 const bd = async (args: string[], cwd: string): Promise<string> => {
   if (bdBin !== null) return run(bdBin, args, cwd);
@@ -57,7 +69,11 @@ const where = async (directory: string): Promise<Where> => {
   const cached = whereCache.get(directory);
   if (cached !== undefined && Date.now() - cached.at < WHERE_TTL_MS) return cached.where;
   let result: Where = null;
-  if (existsSync(join(directory, '.beads'))) {
+  const local = join(directory, '.beads');
+  if (existsSync(join(local, 'embeddeddolt'))) {
+    // The common case needs no bd process: the store sits in the folder itself.
+    result = { store: local, prefix: '', database: join(local, 'embeddeddolt') };
+  } else if (existsSync(local)) {
     try {
       const raw = JSON.parse(await bd(['where', '--json'], directory)) as { path?: string; database_path?: string; prefix?: string };
       if (raw.path) result = { store: raw.path, prefix: raw.prefix ?? '', database: raw.database_path ?? join(raw.path, 'embeddeddolt') };

@@ -333,12 +333,24 @@ var boards = /* @__PURE__ */ new Map();
 var loading = /* @__PURE__ */ new Map();
 var watched = /* @__PURE__ */ new Map();
 var bdBin = null;
-var run = (bin, args, cwd) => new Promise((resolve, reject) => {
-  execFile(bin, args, { cwd, maxBuffer: 256 * 1024 * 1024, timeout: 6e4 }, (error, stdout, stderr) => {
-    if (error) reject(new Error(String(stderr).trim() || error.message));
-    else resolve(String(stdout));
-  });
-});
+var BD_PARALLEL = 3;
+var active = 0;
+var queue = [];
+var run = async (bin, args, cwd) => {
+  if (active >= BD_PARALLEL) await new Promise((resolve) => queue.push(resolve));
+  active += 1;
+  try {
+    return await new Promise((resolve, reject) => {
+      execFile(bin, args, { cwd, maxBuffer: 256 * 1024 * 1024, timeout: 6e4 }, (error, stdout, stderr) => {
+        if (error) reject(new Error(String(stderr).trim() || error.message));
+        else resolve(String(stdout));
+      });
+    });
+  } finally {
+    active -= 1;
+    queue.shift()?.();
+  }
+};
 var bd = async (args, cwd) => {
   if (bdBin !== null) return run(bdBin, args, cwd);
   let last = null;
@@ -361,7 +373,10 @@ var where = async (directory) => {
   const cached = whereCache.get(directory);
   if (cached !== void 0 && Date.now() - cached.at < WHERE_TTL_MS) return cached.where;
   let result = null;
-  if (existsSync(join(directory, ".beads"))) {
+  const local = join(directory, ".beads");
+  if (existsSync(join(local, "embeddeddolt"))) {
+    result = { store: local, prefix: "", database: join(local, "embeddeddolt") };
+  } else if (existsSync(local)) {
     try {
       const raw = JSON.parse(await bd(["where", "--json"], directory));
       if (raw.path) result = { store: raw.path, prefix: raw.prefix ?? "", database: raw.database_path ?? join(raw.path, "embeddeddolt") };

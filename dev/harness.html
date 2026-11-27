@@ -1,0 +1,77 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Beads harness</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #111; }
+      iframe { border: 0; width: 100%; height: 100%; display: block; }
+      #log { position: fixed; bottom: 0; right: 0; max-width: 40%; font: 11px monospace; color: #9f9; background: #000c; padding: 4px; white-space: pre-wrap; }
+    </style>
+  </head>
+  <body>
+    <iframe id="frame" src="/ext/panel/index.html"></iframe>
+    <div id="log"></div>
+    <script>
+      const params = new URLSearchParams(location.search);
+      const mode = params.get('theme') === 'light' ? 'light' : 'dark';
+      const dark = {
+        background: '#151515', elevated: '#1e1e1e', foreground: '#e6e6e6', muted: '#9a9a9a', subtle: '#6b6b6b', border: '#2e2e2e',
+        hover: '#262626', selection: '#2b3a55', focus: '#5b8def', primary: '#5b8def', mutedSurface: '#1a1a1a', elevatedForeground: '#e6e6e6',
+        active: '#2a2a2a', selectionForeground: '#ffffff', primaryForeground: '#ffffff', primaryText: '#8fb1ff', successText: '#6fd18a',
+        warningText: '#f2c14e', errorText: '#ff7b72', infoText: '#79c0ff', success: '#3fb950', warning: '#d29922', error: '#f85149', info: '#58a6ff',
+        font: 'Inter, system-ui, sans-serif', mono: 'ui-monospace, Menlo, monospace', radius: '8px',
+      };
+      const light = { ...dark, background: '#ffffff', elevated: '#ffffff', foreground: '#1f2328', muted: '#656d76', subtle: '#8c959f', border: '#d0d7de',
+        hover: '#f3f4f6', mutedSurface: '#f6f8fa', elevatedForeground: '#1f2328', active: '#eaeef2' };
+      const frame = document.getElementById('frame');
+      const log = (text) => { document.getElementById('log').textContent = text; };
+      const channel = 'openchamber.sdk';
+      const post = (message) => frame.contentWindow.postMessage({ channel, v: 1, ...message }, '*');
+      const ok = (id, payload) => post({ type: 'result', id, ok: true, ...(payload === undefined ? {} : { payload }) });
+      const subs = new Map();
+      const phone = params.get('phone') === '1';
+
+      const snapshot = async (query) => {
+        if (query.kind === 'projects') return { kind: 'projects', state: 'ready', projects: await (await fetch('/projects')).json() };
+        if (query.kind === 'sessions') {
+          const sessions = await (await fetch(`/sessions?projectId=${query.projectId}`)).json();
+          return { kind: 'sessions', projectId: query.projectId, state: 'ready', coverage: [], sessions };
+        }
+        return { kind: 'worktrees', projectId: query.projectId, state: 'ready', worktrees: [] };
+      };
+
+      window.addEventListener('message', async (event) => {
+        const m = event.data;
+        if (!m || m.channel !== channel) return;
+        if (m.type === 'hello') {
+          post({ type: 'ready', payload: {
+            theme: { mode, tokens: mode === 'light' ? light : dark }, locale: params.get('locale') ?? 'pl', directory: params.get('dir'),
+            session: null, surface: 'page', connection: { connected: false, account: '' }, settings: {}, item: null,
+            device: { formFactor: phone ? 'phone' : 'desktop', pointer: phone ? 'coarse' : 'fine', insets: { top: 0, right: 0, bottom: 0, left: 0 }, keyboard: 0 },
+          } });
+          return;
+        }
+        if (m.type === 'service-request') {
+          const answer = await (await fetch('/svc', { method: 'POST', body: JSON.stringify(m.payload) })).json();
+          ok(m.id, answer);
+          return;
+        }
+        if (m.type === 'workspace-subscribe') {
+          ok(m.id);
+          subs.set(m.payload.subscriptionId, m.payload.query);
+          post({ type: 'workspace', payload: { subscriptionId: m.payload.subscriptionId, snapshot: await snapshot(m.payload.query) } });
+          return;
+        }
+        if (m.type === 'workspace-read') { ok(m.id, await snapshot(m.payload)); return; }
+        if (m.type === 'workspace-unsubscribe') { subs.delete(m.payload.subscriptionId); return; }
+        if (m.type === 'open-session') { log(`open-session ${m.payload.sessionId}`); ok(m.id); return; }
+        if (m.id) ok(m.id);
+      });
+
+      setInterval(async () => {
+        for (const input of await (await fetch('/events')).json()) post({ type: 'service-event', payload: input });
+      }, 500);
+    </script>
+  </body>
+</html>

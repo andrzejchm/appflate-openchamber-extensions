@@ -1,4 +1,4 @@
-import { connectHost, type GuestProject, type GuestSessionRecord, type HostReadyContext } from '@openchamber/sdk';
+import { connectHost, HostRequestError, type GuestProject, type GuestSessionRecord, type HostReadyContext } from '@openchamber/sdk';
 import { applyHostReady, mountBanner, mountEmpty, mountSearchField, mountSelect, mountSpinner, mountTabs } from '@openchamber/sdk/ui';
 import { COLUMNS, type BeadDetail, type BeadSummary, type BoardResponse, type ChangedEvent, type Column, type Store } from '../shared.ts';
 import { openDetail, sessionLine } from './detail.ts';
@@ -33,6 +33,7 @@ const state = {
   query: '',
   doneOpen: false,
   tab: 'in_progress' as Column,
+  tabChosen: false,
   updatedAt: null as Date | null,
 };
 
@@ -108,6 +109,7 @@ const mount = (root: Element): void => {
     activeId: state.tab,
     onChange: (id) => {
       state.tab = id as Column;
+      state.tabChosen = true;
       render();
     },
   });
@@ -182,7 +184,7 @@ const mount = (root: Element): void => {
     const stores = state.stores;
     projectSelect.update({
       value: state.selection ?? ALL,
-      options: [{ id: ALL, label: t.allProjects }, ...(stores ?? []).map((s) => ({ id: s.store, label: state.labels.get(s.store) ?? s.prefix, hint: s.prefix }))],
+      options: [{ id: ALL, label: t.allProjects }, ...(stores ?? []).map((s) => ({ id: s.store, label: state.labels.get(s.store) ?? s.prefix, ...(s.prefix !== '' ? { hint: s.prefix } : {}) }))],
     });
     updated.textContent = state.updatedAt === null ? '' : `${t.updated} ${state.updatedAt.toLocaleTimeString(state.locale, { hour: '2-digit', minute: '2-digit' })}`;
 
@@ -238,7 +240,9 @@ const mount = (root: Element): void => {
 
     if (state.phone) {
       tabsSlot.hidden = false;
-      if (!columns.includes(state.tab)) state.tab = 'in_progress';
+      if (!state.tabChosen || !columns.includes(state.tab)) {
+        state.tab = (['in_progress', 'blocked', 'ready', 'waiting'] as Column[]).find((c) => (groups.get(c)?.length ?? 0) > 0) ?? 'in_progress';
+      }
       tabs.update({ activeId: state.tab, items: columns.map((c) => ({ id: c, label: t.columns[c], count: groups.get(c)?.length ?? 0 })) });
       const list = el('div', 'bd-single');
       const chosen = groups.get(state.tab) ?? [];
@@ -288,7 +292,14 @@ const mount = (root: Element): void => {
     if (state.loading.has(store)) return;
     state.loading.add(store);
     try {
-      const next = await call<BoardResponse>('GET', '/board', { query: { store } });
+      let next: BoardResponse;
+      try {
+        next = await call<BoardResponse>('GET', '/board', { query: { store } });
+      } catch (e) {
+        // A slow first export keeps running in the service, so a second ask usually gets the cached result.
+        if (!(e instanceof HostRequestError && e.code === 'HOST_TIMEOUT')) throw e;
+        next = await call<BoardResponse>('GET', '/board', { query: { store } });
+      }
       state.boards.set(store, next);
       state.errors.delete(store);
       state.updatedAt = new Date();
@@ -300,8 +311,13 @@ const mount = (root: Element): void => {
     }
   };
 
+  // The service runs at most three bd processes, so asking for more at once only queues them toward the host's 20 s timeout.
   const ensureBoards = async (): Promise<void> => {
-    await Promise.all(displayed().filter((s) => !state.boards.has(s.store)).map((s) => loadBoard(s.store)));
+    const todo = displayed().filter((s) => !state.boards.has(s.store)).map((s) => s.store);
+    const worker = async (): Promise<void> => {
+      for (let store = todo.shift(); store !== undefined; store = todo.shift()) await loadBoard(store);
+    };
+    await Promise.all([worker(), worker(), worker()]);
   };
 
   const checkVersions = async (): Promise<void> => {
