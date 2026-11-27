@@ -25,6 +25,7 @@ const state = {
   directory: null as string | null,
   projects: [] as GuestProject[],
   stores: null as Store[] | null,
+  fatal: null as string | null,
   labels: new Map<string, string>(),
   selection: null as string | null,
   boards: new Map<string, BoardResponse>(),
@@ -218,7 +219,7 @@ const mount = (root: Element): void => {
 
   const olderDone = (): number => displayed().reduce((sum, s) => sum + (state.boards.get(s.store)?.olderDone ?? 0), 0);
 
-  const render = (): void => {
+  const draw = (): void => {
     const t = state.t;
     const stores = state.stores;
     projectSelect.update({
@@ -228,6 +229,9 @@ const mount = (root: Element): void => {
     updated.textContent = state.updatedAt === null ? '' : `${t.updated} ${state.updatedAt.toLocaleTimeString(state.locale, { hour: '2-digit', minute: '2-digit' })}`;
 
     notice.replaceChildren();
+    if (state.fatal !== null) {
+      mountBanner(notice, { tone: 'error', title: t.loadFailed, body: state.fatal, action: { label: t.retry, onClick: () => void refreshStores() } });
+    }
     const errors = displayed().filter((s) => state.errors.has(s.store));
     for (const store of errors) {
       mountBanner(notice, {
@@ -350,6 +354,16 @@ const mount = (root: Element): void => {
     restore();
   };
 
+  // A failure while drawing must show up, not leave the previous spinner in place.
+  const render = (): void => {
+    try {
+      draw();
+    } catch (e) {
+      board.replaceChildren();
+      mountBanner(board, { tone: 'error', title: state.t.loadFailed, body: message(e) });
+    }
+  };
+
   const loadBoard = async (store: string): Promise<void> => {
     if (state.loading.has(store)) return;
     state.loading.add(store);
@@ -426,6 +440,7 @@ const mount = (root: Element): void => {
 
   const refreshStores = async (): Promise<void> => {
     try {
+      state.fatal = null;
       const { stores } = await call<{ stores: Store[] }>('POST', '/stores', { body: { directories: state.projects.map((p) => p.directory) } });
       state.stores = stores;
       state.labels = new Map(stores.map((s) => [s.store, labelFor(s)]));
@@ -438,8 +453,8 @@ const mount = (root: Element): void => {
       await ensureBoards();
     } catch (e) {
       state.stores = [];
-      notice.replaceChildren();
-      mountBanner(notice, { tone: 'error', title: state.t.loadFailed, body: message(e), action: { label: state.t.retry, onClick: () => void refreshStores() } });
+      state.fatal = message(e);
+      render();
     }
   };
 
@@ -462,7 +477,11 @@ const mount = (root: Element): void => {
       projectKey = key;
       void refreshStores();
     })
-    .catch((e: unknown) => mountBanner(notice, { tone: 'error', title: state.t.loadFailed, body: message(e) }));
+    .catch((e: unknown) => {
+      state.stores = [];
+      state.fatal = message(e);
+      render();
+    });
 
   setInterval(() => {
     if (document.visibilityState === 'visible') void checkVersions();
