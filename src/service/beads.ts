@@ -111,6 +111,9 @@ export const parseExport = (jsonl: string, now = Date.now()): Parsed => {
       }
     }
 
+    const kids = (dependents.get(id) ?? []).filter((d) => d.type === 'parent-child');
+    const children = kids.length === 0 ? null : { done: kids.filter((d) => d.status === 'closed').length, total: kids.length };
+
     const labels = Array.isArray(row.labels) ? row.labels.map(String) : [];
     const summary: BeadSummary = {
       id,
@@ -127,6 +130,7 @@ export const parseExport = (jsonl: string, now = Date.now()): Parsed => {
       waitingOn,
       next,
       commentCount: comments.length,
+      children,
       updatedAt: str(row.updated_at),
       closedAt,
     };

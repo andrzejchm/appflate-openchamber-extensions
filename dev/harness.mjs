@@ -103,6 +103,7 @@ createServer(async (req, res) => {
   if (url.pathname.startsWith('/callback')) {
     const call = JSON.parse(await body(req));
     if (call.method === 'panels.emit') events.push(call.input);
+    if (call.method === 'sessions.send') console.log(`sessions.send ${call.input.sessionId}\n${call.input.prompt}`);
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ ok: true, result: { delivered: true } }));
     return;

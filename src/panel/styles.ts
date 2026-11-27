@@ -79,6 +79,15 @@ html, body { margin: 0; height: 100%; background: var(--oc-bg); color: var(--oc-
 .bd-status.is-closed { color: var(--oc-success-text); background: color-mix(in srgb, var(--oc-success) 14%, transparent); }
 .bd-status.is-in_progress { color: var(--oc-info-text); background: color-mix(in srgb, var(--oc-info) 14%, transparent); }
 .bd-status.is-blocked { color: var(--oc-error-text); background: color-mix(in srgb, var(--oc-error) 14%, transparent); }
+.bd-copy { background: none; border: none; padding: 0 2px; cursor: pointer; border-radius: 4px; }
+.bd-copy:hover { background: var(--oc-hover); color: var(--oc-fg); }
+.bd-chip.is-stale { color: var(--oc-warning-text); border-color: color-mix(in srgb, var(--oc-warning) 45%, transparent); }
+.bd-chip.is-complete { color: var(--oc-success-text); border-color: color-mix(in srgb, var(--oc-success) 45%, transparent); }
+.bd-composer { display: flex; flex-direction: column; gap: 8px; }
+.bd-input { width: 100%; box-sizing: border-box; resize: vertical; min-height: 64px; font: inherit; font-size: 13.5px; color: var(--oc-fg); background: var(--oc-elevated); border: 1px solid var(--oc-border); border-radius: var(--oc-radius); padding: 8px 10px; }
+.bd-input:focus { outline: none; border-color: var(--oc-primary); }
+.bd-composer-foot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.bd-composer-status { flex: 1; min-width: 0; font-size: 12px; color: var(--oc-muted); }
 .bd-thread { display: flex; flex-direction: column; gap: 10px; }
 .bd-comment { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; background: var(--oc-elevated); border: 1px solid var(--oc-border); border-radius: var(--oc-radius); }
 .bd-comment-head { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--oc-muted); min-width: 0; }

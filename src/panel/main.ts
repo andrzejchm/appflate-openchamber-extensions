@@ -1,8 +1,8 @@
 import { connectHost, HostRequestError, type GuestProject, type GuestSessionRecord, type HostReadyContext } from '@openchamber/sdk';
 import { applyHostReady, mountBanner, mountEmpty, mountSearchField, mountSelect, mountSpinner, mountSwitch, mountTabs } from '@openchamber/sdk/ui';
-import { COLUMNS, type BeadDetail, type BeadSummary, type BoardResponse, type ChangedEvent, type Column, type Store } from '../shared.ts';
+import { COLUMNS, type BeadDetail, type CommentResponse, type BeadSummary, type BoardResponse, type ChangedEvent, type Column, type Store } from '../shared.ts';
 import { openDetail, sessionLine } from './detail.ts';
-import { age, el, TONES, type Tone } from './dom.ts';
+import { age, el, staleDays, TONES, type Tone } from './dom.ts';
 import { stringsFor, type Strings } from './i18n.ts';
 import { indexSessions, stateOf, type SessionIndex } from './sessions.ts';
 import { injectStyles } from './styles.ts';
@@ -13,14 +13,6 @@ const ALWAYS_SHOWN: Column[] = ['ready', 'waiting', 'in_progress', 'blocked', 'd
 const FOCUS_KEY = 'beads.focus';
 
 type Lane = { id: string; label: string; tone: Tone; items: Item[] };
-
-const readFocus = (): boolean => {
-  try {
-    return localStorage.getItem(FOCUS_KEY) !== '0';
-  } catch {
-    return true;
-  }
-};
 
 const host = connectHost();
 
@@ -44,7 +36,7 @@ const state = {
   query: '',
   doneOpen: false,
   tab: 'in_progress' as string,
-  focus: readFocus(),
+  focus: true,
   tabChosen: false,
   updatedAt: null as Date | null,
 };
@@ -134,14 +126,21 @@ const mount = (root: Element): void => {
       state.focus = checked;
       state.tabChosen = false;
       focusSwitch.update({ checked });
-      try {
-        localStorage.setItem(FOCUS_KEY, checked ? '1' : '0');
-      } catch {
-        // Storage may be off in the sandboxed frame; the choice then lasts until reload.
-      }
+      // The frame has no origin of its own, so localStorage is off; host storage keeps the choice.
+      void host.storage.set(FOCUS_KEY, checked).catch(() => undefined);
       render();
     },
   });
+
+  void host.storage
+    .get(FOCUS_KEY)
+    .then((stored) => {
+      if (typeof stored !== 'boolean' || stored === state.focus) return;
+      state.focus = stored;
+      focusSwitch.update({ checked: stored });
+      render();
+    })
+    .catch(() => undefined);
 
   let closeDetail: (() => void) | null = null;
   const showBead = (item: Item): void => {
@@ -152,6 +151,9 @@ const mount = (root: Element): void => {
       sessions: () => state.sessionIndex,
       load: () => call<{ bead: BeadDetail }>('GET', '/bead', { query: { store: item.store.store, id: item.bead.id } }).then((r) => r.bead),
       openSession: (id) => host.openSession(id),
+      copy: (text) => host.writeClipboard(text),
+      addComment: (text, notify) =>
+        call<CommentResponse>('POST', '/comment', { body: { store: item.store.store, id: item.bead.id, text, notify } }),
       openUrl: (href) => host.openUrl(href),
       beadTitle: (id) => items().find((i) => i.bead.id === id)?.bead.title ?? null,
       openBead: (id) => {
@@ -170,7 +172,9 @@ const mount = (root: Element): void => {
   const visible = (): Item[] => {
     const query = state.query.trim().toLowerCase();
     if (query === '') return items();
-    return items().filter(({ bead }) => bead.id.toLowerCase().includes(query) || bead.title.toLowerCase().includes(query));
+    return items().filter(({ bead }) =>
+      [bead.id, bead.title, bead.next ?? '', bead.assignee ?? '', ...bead.labels].some((field) => field.toLowerCase().includes(query)),
+    );
   };
 
   const card = (item: Item, showStore: boolean): HTMLElement => {
@@ -185,6 +189,9 @@ const mount = (root: Element): void => {
     if (bead.type !== '') meta.append(el('span', undefined, bead.type));
     if (showStore) meta.append(el('span', 'bd-chip', state.labels.get(item.store.store) ?? item.store.prefix));
     if (bead.human && bead.column !== 'done') meta.append(el('span', 'bd-chip is-decision', state.t.decision));
+    if (bead.children !== null) meta.append(el('span', `bd-chip${bead.children.done === bead.children.total ? ' is-complete' : ''}`, state.t.children(bead.children.done, bead.children.total)));
+    const stale = staleDays(bead.column, bead.updatedAt);
+    if (stale !== null) meta.append(el('span', 'bd-chip is-stale', state.t.stale(stale)));
     meta.append(el('span', undefined, age(bead.column === 'done' ? bead.closedAt : bead.updatedAt)));
     node.append(meta, el('div', 'bd-title', bead.title));
     if (bead.column !== 'done') {
@@ -272,6 +279,15 @@ const mount = (root: Element): void => {
       const waits = bead.column !== 'done' && (bead.human || (bead.sessionId !== null && stateOf(state.sessionIndex, bead.sessionId) === 'waiting'));
       if (state.focus && waits) forYou.push(item);
       else groups.get(bead.column)?.push(item);
+    }
+    // Each store arrives sorted; across stores the order has to be made again.
+    if (state.selection === ALL) {
+      const order = (x: Item, y: Item): number =>
+        x.bead.column === 'done' && y.bead.column === 'done'
+          ? (y.bead.closedAt ?? '').localeCompare(x.bead.closedAt ?? '')
+          : (x.bead.priority ?? 9) - (y.bead.priority ?? 9) || (y.bead.updatedAt ?? '').localeCompare(x.bead.updatedAt ?? '');
+      forYou.sort(order);
+      for (const list of groups.values()) list.sort(order);
     }
     const lanes: Lane[] = state.focus
       ? [

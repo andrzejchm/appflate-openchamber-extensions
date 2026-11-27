@@ -72,3 +72,9 @@ test('sorts by priority, done by closing time', () => {
   const done = board.filter((b) => b.column === 'done').map((b) => b.id);
   assert.deepEqual(done, ['p-9', 'p-6']);
 });
+
+test('counts epic children from parent-child links only', () => {
+  const { board } = parseExport(jsonl, NOW);
+  assert.deepEqual(board.find((b) => b.id === 'p-9')?.children, { done: 0, total: 1 });
+  assert.equal(board.find((b) => b.id === 'p-1')?.children, null);
+});

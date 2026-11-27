@@ -1,7 +1,7 @@
 {
   "name": "openchamber-beads",
-  "version": "0.1.0",
-  "description": "Read-only OpenChamber board of beads (bd) with links to the sessions that hold them",
+  "version": "0.2.0",
+  "description": "OpenChamber board of beads (bd) with links to the sessions that hold them; read-only except adding comments",
   "private": true,
   "license": "MIT",
   "type": "module",
@@ -42,7 +42,8 @@
             "bd"
           ]
         }
-      }
+      },
+      "sessionControl": {}
     }
   }
 }

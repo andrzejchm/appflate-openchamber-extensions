@@ -18,3 +18,14 @@ export const age = (iso: string | null, now = Date.now()): string => {
   if (minutes < 24 * 60) return `${Math.round(minutes / 60)}h`;
   return `${Math.round(minutes / (24 * 60))}d`;
 };
+
+export const STALE_DAYS = 3;
+
+// In progress with no write to the bead for a few days: the session may have stopped without saying so.
+export const staleDays = (column: string, updatedAt: string | null, now = Date.now()): number | null => {
+  if (column !== 'in_progress') return null;
+  const at = Date.parse(updatedAt ?? '');
+  if (!Number.isFinite(at)) return null;
+  const days = Math.floor((now - at) / (24 * 60 * 60_000));
+  return days >= STALE_DAYS ? days : null;
+};

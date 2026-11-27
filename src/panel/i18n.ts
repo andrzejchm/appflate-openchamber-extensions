@@ -11,7 +11,7 @@ const en = {
     done: 'Done (14 days)',
   } satisfies Record<Column, string>,
   allProjects: 'All projects',
-  search: 'Search id or title',
+  search: 'Search id, title, label or next step',
   updated: 'Updated',
   loading: 'Loading beads',
   noStores: 'No project here has beads',
@@ -49,6 +49,17 @@ const en = {
   loadFailed: 'Could not load beads',
   retry: 'Retry',
   close: 'Close',
+  stale: (d: number) => `No movement ${d}d`,
+  children: (done: number, total: number) => `${done}/${total} closed`,
+  copyId: 'Copy id',
+  copied: 'Copied',
+  addComment: 'Add a comment…',
+  send: 'Comment',
+  notifySession: 'Tell the session',
+  commentAdded: 'Comment added.',
+  commentNotified: 'Comment added, the session got a message.',
+  commentNotNotified: (why: string) => `Comment added, but the session got no message: ${why}`,
+  commentFailed: 'Could not add the comment',
 };
 
 const pl: typeof en = {
@@ -62,7 +73,7 @@ const pl: typeof en = {
     done: 'Zrobione (14 dni)',
   },
   allProjects: 'Wszystkie projekty',
-  search: 'Szukaj po id lub tytule',
+  search: 'Szukaj po id, tytule, labelce, kroku',
   updated: 'Odświeżono',
   loading: 'Wczytuję beady',
   noStores: 'Żaden projekt nie ma beadów',
@@ -100,6 +111,17 @@ const pl: typeof en = {
   loadFailed: 'Nie udało się wczytać beadów',
   retry: 'Spróbuj ponownie',
   close: 'Zamknij',
+  stale: (d: number) => `Bez ruchu ${d} d`,
+  children: (done: number, total: number) => `${done}/${total} zamknięte`,
+  copyId: 'Kopiuj id',
+  copied: 'Skopiowano',
+  addComment: 'Dodaj komentarz…',
+  send: 'Skomentuj',
+  notifySession: 'Powiadom sesję',
+  commentAdded: 'Komentarz dodany.',
+  commentNotified: 'Komentarz dodany, sesja dostała wiadomość.',
+  commentNotNotified: (why: string) => `Komentarz dodany, ale sesja nie dostała wiadomości: ${why}`,
+  commentFailed: 'Nie udało się dodać komentarza',
 };
 
 export type Strings = typeof en;

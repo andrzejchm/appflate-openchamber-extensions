@@ -1,6 +1,6 @@
-import { mountBanner, mountButton, mountSpinner } from '@openchamber/sdk/ui';
-import type { BeadDetail, BeadSummary, Comment, Dependency } from '../shared.ts';
-import { age, el, TONES } from './dom.ts';
+import { mountBanner, mountButton, mountSpinner, mountSwitch } from '@openchamber/sdk/ui';
+import type { BeadDetail, BeadSummary, Comment, CommentResponse, Dependency } from '../shared.ts';
+import { age, el, staleDays, TONES } from './dom.ts';
 import type { Strings } from './i18n.ts';
 import { renderMarkdown, type RenderOptions } from './markdown.ts';
 import { stateOf, tone, type SessionIndex } from './sessions.ts';
@@ -18,6 +18,8 @@ export type DetailOptions = {
   openBead: (id: string) => void;
   openUrl: (href: string) => Promise<void>;
   beadTitle: (id: string) => string | null;
+  copy: (text: string) => Promise<void>;
+  addComment: (text: string, notify: boolean) => Promise<CommentResponse>;
 };
 
 const section = (title: string, count?: number): HTMLElement => {
@@ -141,15 +143,81 @@ export const openDetail = (summary: BeadSummary, options: DetailOptions): (() =>
     return item;
   };
 
+  // Kept across redraws, so a board refresh never eats what the user is typing.
+  const draft = { text: '', notify: true, status: '', busy: false };
+  const composer = (bead: BeadDetail): HTMLElement => {
+    const box = el('div', 'bd-composer');
+    const input = el('textarea', 'bd-input');
+    input.rows = 3;
+    input.placeholder = t.addComment;
+    input.value = draft.text;
+    input.disabled = draft.busy;
+    const foot = el('div', 'bd-composer-foot');
+    const live = bead.sessionId !== null && !['unknown', 'archived'].includes(stateOf(options.sessions(), bead.sessionId));
+    if (live) {
+      const slot = el('div');
+      mountSwitch(slot, { label: t.notifySession, checked: draft.notify, onChange: (checked) => (draft.notify = checked) });
+      foot.append(slot);
+    }
+    const status = el('span', 'bd-composer-status', draft.status);
+    foot.append(status);
+    const sendSlot = el('div');
+    const submit = (): void => {
+      const text = input.value.trim();
+      if (text === '' || draft.busy) return;
+      draft.busy = true;
+      input.disabled = true;
+      options
+        .addComment(text, live && draft.notify)
+        .then((r) => {
+          draft.text = '';
+          draft.status = r.notified ? t.commentNotified : r.notifyError !== null ? t.commentNotNotified(r.notifyError) : t.commentAdded;
+          return options.load();
+        })
+        .then((fresh) => {
+          draft.busy = false;
+          if (backdrop.isConnected) draw(fresh);
+        })
+        .catch((e: unknown) => {
+          draft.busy = false;
+          input.disabled = false;
+          status.textContent = `${t.commentFailed}: ${e instanceof Error ? e.message : String(e)}`;
+        });
+    };
+    input.addEventListener('input', () => (draft.text = input.value));
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) submit();
+    });
+    mountButton(sendSlot, { label: t.send, size: 'sm', onClick: submit });
+    foot.append(sendSlot);
+    box.append(input, foot);
+    return box;
+  };
+
   const draw = (bead: BeadSummary | BeadDetail): void => {
     const index = options.sessions();
     body.replaceChildren();
 
     const head = el('header', `bd-sheet-head tone-${bead.human && bead.column !== 'done' ? 'warning' : TONES[bead.column]}`);
     const meta = el('div', 'bd-meta');
-    meta.append(el('span', 'bd-status-pill', t.columns[bead.column]), el('span', 'bd-id', bead.id));
+    const copy = el('button', 'bd-id bd-copy', bead.id);
+    copy.type = 'button';
+    copy.title = t.copyId;
+    copy.addEventListener('click', () => {
+      options
+        .copy(bead.id)
+        .then(() => {
+          copy.textContent = t.copied;
+          setTimeout(() => (copy.textContent = bead.id), 1200);
+        })
+        .catch(fail);
+    });
+    meta.append(el('span', 'bd-status-pill', t.columns[bead.column]), copy);
     if (bead.priority !== null) meta.append(el('span', bead.priority <= 1 ? `bd-prio is-p${bead.priority}` : undefined, `P${bead.priority}`));
     if (bead.type !== '') meta.append(el('span', undefined, bead.type));
+    if (bead.children !== null) meta.append(el('span', `bd-chip${bead.children.done === bead.children.total ? ' is-complete' : ''}`, t.children(bead.children.done, bead.children.total)));
+    const stale = staleDays(bead.column, bead.updatedAt);
+    if (stale !== null) meta.append(el('span', 'bd-chip is-stale', t.stale(stale)));
     const closeButton = el('button', 'bd-close', '×');
     closeButton.type = 'button';
     closeButton.setAttribute('aria-label', t.close);
@@ -219,6 +287,7 @@ export const openDetail = (summary: BeadSummary, options: DetailOptions): (() =>
     for (const part of [depList(t.dependsOn, bead.dependsOn), depList(t.dependents, bead.dependents)]) if (part !== null) body.append(part);
 
     const comments = section(t.comments, bead.comments.length);
+    comments.append(composer(bead));
     if (bead.comments.length === 0) comments.append(el('p', 'bd-none', t.noComments));
     const thread = el('div', 'bd-thread');
     bead.comments.slice(0, MAX_COMMENTS).forEach((c, i) => thread.append(comment(c, i === 0)));

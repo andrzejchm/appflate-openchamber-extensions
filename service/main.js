@@ -284,6 +284,8 @@ var parseExport = (jsonl, now = Date.now()) => {
         if (match[0] !== sessionId && !workers.includes(match[0])) workers.push(match[0]);
       }
     }
+    const kids = (dependents.get(id) ?? []).filter((d) => d.type === "parent-child");
+    const children = kids.length === 0 ? null : { done: kids.filter((d) => d.status === "closed").length, total: kids.length };
     const labels = Array.isArray(row.labels) ? row.labels.map(String) : [];
     const summary = {
       id,
@@ -300,6 +302,7 @@ var parseExport = (jsonl, now = Date.now()) => {
       waitingOn,
       next,
       commentCount: comments.length,
+      children,
       updatedAt: str(row.updated_at),
       closedAt
     };
@@ -326,6 +329,7 @@ var TOKEN = process.env.OPENCHAMBER_SERVICE_TOKEN ?? "";
 var FALLBACK_MS = 6e4;
 var DEBOUNCE_MS = 300;
 var WHERE_TTL_MS = 5 * 6e4;
+var COMMENT_MAX = 16e3;
 var BD_CANDIDATES = [process.env.BD_BIN, "bd", "/opt/homebrew/bin/bd", "/usr/local/bin/bd"].filter((v) => !!v);
 var host = createServiceHost({ env: process.env });
 var whereCache = /* @__PURE__ */ new Map();
@@ -502,6 +506,35 @@ var route = async (req, url) => {
     const { parsed } = await load(entry.store, entry.database);
     const bead = parsed.details.get(url.searchParams.get("id") ?? "");
     return bead === void 0 ? [404, { message: "No such bead" }] : [200, { bead }];
+  }
+  if (path === "POST /comment") {
+    const body = await readBody(req);
+    const entry = known(typeof body?.store === "string" ? body.store : "");
+    const text = typeof body?.text === "string" ? body.text.trim() : "";
+    if (text === "" || text.length > COMMENT_MAX) return [400, { message: "Comment is empty or too long" }];
+    const { parsed } = await load(entry.store, entry.database);
+    const bead = parsed.details.get(typeof body?.id === "string" ? body.id : "");
+    if (bead === void 0) return [404, { message: "No such bead" }];
+    const cwd = dirname(entry.store);
+    await bd(["comments", "add", bead.id, "--", text], cwd);
+    check(watched.get(entry.store) ?? entry);
+    const result = { added: true, notified: false, notifyError: null };
+    if (body?.notify === true && bead.sessionId !== null) {
+      const prompt = [
+        `The user added a comment to bead ${bead.id} ("${bead.title}") from the Beads board in OpenChamber:`,
+        "",
+        text,
+        "",
+        `Read it in context with \`bd comments ${bead.id}\` (in ${cwd}) and take it into account in your work on this bead.`
+      ].join("\n");
+      try {
+        await host.sessions.send(bead.sessionId, prompt);
+        result.notified = true;
+      } catch (e) {
+        result.notifyError = e instanceof Error ? e.message : String(e);
+      }
+    }
+    return [200, result];
   }
   return [404, { message: "Not found" }];
 };

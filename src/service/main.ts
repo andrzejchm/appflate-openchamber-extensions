@@ -4,7 +4,7 @@ import { existsSync, readdirSync, readFileSync, watch, type FSWatcher } from 'no
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { dirname, join } from 'node:path';
 import { createServiceHost } from '@openchamber/sdk';
-import type { BoardResponse, Store } from '../shared.ts';
+import type { BoardResponse, CommentRequest, CommentResponse, Store } from '../shared.ts';
 import { parseExport, type Parsed } from './beads.ts';
 
 const PORT = Number(process.env.OPENCHAMBER_SERVICE_PORT);
@@ -12,6 +12,7 @@ const TOKEN = process.env.OPENCHAMBER_SERVICE_TOKEN ?? '';
 const FALLBACK_MS = 60_000;
 const DEBOUNCE_MS = 300;
 const WHERE_TTL_MS = 5 * 60_000;
+const COMMENT_MAX = 16_000;
 const BD_CANDIDATES = [process.env.BD_BIN, 'bd', '/opt/homebrew/bin/bd', '/usr/local/bin/bd'].filter((v): v is string => !!v);
 
 const host = createServiceHost({ env: process.env });
@@ -216,6 +217,37 @@ const route = async (req: IncomingMessage, url: URL): Promise<[number, unknown]>
     const { parsed } = await load(entry.store, entry.database);
     const bead = parsed.details.get(url.searchParams.get('id') ?? '');
     return bead === undefined ? [404, { message: 'No such bead' }] : [200, { bead }];
+  }
+
+  // The one write: a comment from the user, then a note to the session that holds the bead.
+  if (path === 'POST /comment') {
+    const body = (await readBody(req)) as Partial<CommentRequest> | null;
+    const entry = known(typeof body?.store === 'string' ? body.store : '');
+    const text = typeof body?.text === 'string' ? body.text.trim() : '';
+    if (text === '' || text.length > COMMENT_MAX) return [400, { message: 'Comment is empty or too long' }];
+    const { parsed } = await load(entry.store, entry.database);
+    const bead = parsed.details.get(typeof body?.id === 'string' ? body.id : '');
+    if (bead === undefined) return [404, { message: 'No such bead' }];
+    const cwd = dirname(entry.store);
+    await bd(['comments', 'add', bead.id, '--', text], cwd);
+    check(watched.get(entry.store) ?? entry);
+    const result: CommentResponse = { added: true, notified: false, notifyError: null };
+    if (body?.notify === true && bead.sessionId !== null) {
+      const prompt = [
+        `The user added a comment to bead ${bead.id} ("${bead.title}") from the Beads board in OpenChamber:`,
+        '',
+        text,
+        '',
+        `Read it in context with \`bd comments ${bead.id}\` (in ${cwd}) and take it into account in your work on this bead.`,
+      ].join('\n');
+      try {
+        await host.sessions.send(bead.sessionId, prompt);
+        result.notified = true;
+      } catch (e) {
+        result.notifyError = e instanceof Error ? e.message : String(e);
+      }
+    }
+    return [200, result];
   }
 
   return [404, { message: 'Not found' }];
