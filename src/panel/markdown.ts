@@ -201,12 +201,16 @@ const renderInline = (parts: Inline[], o: RenderOptions, into: HTMLElement): voi
   }
 };
 
+// A labelled line always reads as a small heading with its text below it.
 const renderLine = (line: string, o: RenderOptions, into: HTMLElement): void => {
   const label = line.match(LABEL);
-  if (label !== null) {
-    into.append(node('span', 'md-label', label[1]));
-    renderInline(parseInline(line.slice(label[0].length), o.isBead), o, into);
-  } else renderInline(parseInline(line, o.isBead), o, into);
+  if (label === null) {
+    renderInline(parseInline(line, o.isBead), o, into);
+    return;
+  }
+  const value = node('div', 'md-field-value');
+  renderInline(parseInline(line.slice(label[0].length), o.isBead), o, value);
+  into.append(node('div', 'md-label', label[1]), value);
 };
 
 const renderList = (items: ListItem[], o: RenderOptions): HTMLElement => {
@@ -222,7 +226,7 @@ const renderList = (items: ListItem[], o: RenderOptions): HTMLElement => {
     while (stack.length - 1 > item.depth) stack.pop();
     const li = node('li', item.task === null ? undefined : `md-task${item.task ? ' is-done' : ''}`);
     if (item.task !== null) li.append(node('span', 'md-check', item.task ? '✓' : ''));
-    const text = node('span');
+    const text = node(LABEL.test(item.text) ? 'div' : 'span');
     renderLine(item.text, o, text);
     li.append(text);
     (stack[stack.length - 1] as HTMLElement).append(li);
@@ -241,17 +245,20 @@ export const renderMarkdown = (source: string, o: RenderOptions): HTMLElement =>
         into.append(h);
       } else if (block.kind === 'para') {
         // Agents write one fact per line, so single line breaks stay.
-        const labelled = block.lines.filter((l) => LABEL.test(l)).length;
-        if (labelled >= 2) {
-          const group = node('div', 'md-facts');
+        if (block.lines.some((l) => LABEL.test(l))) {
+          let p: HTMLElement | null = null;
           for (const line of block.lines) {
-            const label = line.match(LABEL);
-            const value = node('span', label === null ? 'md-fact-wide' : 'md-fact-value');
-            renderInline(parseInline(label === null ? line : line.slice(label[0].length), o.isBead), o, value);
-            if (label !== null) group.append(node('span', 'md-label', label[1]));
-            group.append(value);
+            if (LABEL.test(line)) {
+              p = null;
+              const field = node('div', 'md-field');
+              renderLine(line, o, field);
+              into.append(field);
+            } else {
+              if (p === null) into.append((p = node('p')));
+              else p.append(node('br'));
+              renderLine(line, o, p);
+            }
           }
-          into.append(group);
         } else if (block.lines.length === 1 && /^[^:]{2,40}:$/.test(block.lines[0] ?? '')) {
           into.append(node('div', 'md-h md-h3', (block.lines[0] ?? '').slice(0, -1)));
         } else {

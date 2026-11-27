@@ -119,11 +119,9 @@ html, body { margin: 0; height: 100%; background: var(--oc-bg); color: var(--oc-
 .md-ref.is-bead { font-family: var(--oc-mono); background: color-mix(in srgb, var(--oc-info) 12%, transparent); color: var(--oc-info-text); }
 .md-ref.is-session { background: color-mix(in srgb, var(--oc-primary) 12%, transparent); color: var(--oc-primary-text); max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 .md-ref:hover { border-color: currentColor; }
-.md-label { display: inline-block; margin-right: 6px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--oc-muted); }
-.md-facts { display: grid; grid-template-columns: max-content 1fr; gap: 6px 12px; align-items: baseline; }
-.md-facts > .md-label { margin: 0; }
-.md-fact-wide { grid-column: 1 / -1; }
-@media (max-width: 480px) { .md-facts { grid-template-columns: 1fr; gap: 2px; } .md-fact-value { margin-bottom: 6px; } }
+.md-label { display: block; margin-bottom: 2px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--oc-muted); }
+.md-field { margin: 0 0 10px; }
+.md-field-value { overflow-wrap: anywhere; }
 .md-table { overflow-x: auto; }
 .md-table table { border-collapse: collapse; font-size: 12.5px; }
 .md-table th, .md-table td { border: 1px solid var(--oc-border); padding: 4px 8px; text-align: left; vertical-align: top; }
