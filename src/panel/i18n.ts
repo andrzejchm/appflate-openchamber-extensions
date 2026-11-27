@@ -21,6 +21,9 @@ const en = {
   hide: 'Hide',
   olderDone: (n: number) => `${n} closed earlier`,
   decision: 'Your decision',
+  focus: 'Focus',
+  focusYou: 'Waiting for you',
+  focusReady: 'Can start now',
   session: {
     running: 'Agent working',
     waiting: 'Waiting for you',
@@ -66,6 +69,9 @@ const pl: typeof en = {
   hide: 'Ukryj',
   olderDone: (n: number) => `${n} zamkniętych wcześniej`,
   decision: 'Twoja decyzja',
+  focus: 'Fokus',
+  focusYou: 'Czeka na Ciebie',
+  focusReady: 'Można zacząć',
   session: {
     running: 'Agent pracuje',
     waiting: 'Czeka na Ciebie',

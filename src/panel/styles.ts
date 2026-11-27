@@ -20,7 +20,22 @@ html, body { margin: 0; height: 100%; background: var(--oc-bg); color: var(--oc-
 .bd-card { background: var(--oc-elevated); color: var(--oc-elevated-fg); border: 1px solid var(--oc-border); border-radius: var(--oc-radius); padding: 8px 10px; cursor: pointer; display: flex; flex-direction: column; gap: 4px; text-align: left; font: inherit; }
 .bd-card:hover { background: var(--oc-hover); }
 .bd-card:focus-visible { outline: 2px solid var(--oc-focus); outline-offset: 1px; }
-.bd-card.is-human { border-left: 3px solid var(--oc-warning); }
+.tone-success { --tone: var(--oc-success); --tone-text: var(--oc-success-text); }
+.tone-warning { --tone: var(--oc-warning); --tone-text: var(--oc-warning-text); }
+.tone-error { --tone: var(--oc-error); --tone-text: var(--oc-error-text); }
+.tone-info { --tone: var(--oc-info); --tone-text: var(--oc-info-text); }
+.tone-muted { --tone: var(--oc-subtle); --tone-text: var(--oc-muted); }
+.bd-column { background: color-mix(in srgb, var(--tone) 7%, var(--oc-muted-surface)); border-top: 3px solid var(--tone); }
+.bd-column-name { display: inline-flex; align-items: center; gap: 6px; color: var(--tone-text); }
+.bd-swatch { width: 8px; height: 8px; border-radius: 2px; background: var(--tone); }
+.bd-card { border-left: 3px solid var(--tone); }
+.bd-card:hover { background: color-mix(in srgb, var(--tone) 8%, var(--oc-elevated)); }
+.bd-prio { border-radius: 4px; padding: 0 4px; font-weight: 600; }
+.bd-prio.is-p0 { background: color-mix(in srgb, var(--oc-error) 18%, transparent); color: var(--oc-error-text); }
+.bd-prio.is-p1 { background: color-mix(in srgb, var(--oc-warning) 18%, transparent); color: var(--oc-warning-text); }
+.bd-chip.is-decision { border-color: var(--oc-warning); color: var(--oc-warning-text); }
+.bd-focus { display: flex; align-items: center; }
+.bd-columns.is-focus .bd-column { flex: 1 1 272px; max-width: 480px; }
 .bd-meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; color: var(--oc-muted); font-size: 11px; }
 .bd-id { font-family: var(--oc-mono); }
 .bd-title { font-weight: 500; line-height: 1.35; overflow-wrap: anywhere; }

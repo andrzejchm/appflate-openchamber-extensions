@@ -1,5 +1,5 @@
 import { connectHost, HostRequestError, type GuestProject, type GuestSessionRecord, type HostReadyContext } from '@openchamber/sdk';
-import { applyHostReady, mountBanner, mountEmpty, mountSearchField, mountSelect, mountSpinner, mountTabs } from '@openchamber/sdk/ui';
+import { applyHostReady, mountBanner, mountEmpty, mountSearchField, mountSelect, mountSpinner, mountSwitch, mountTabs } from '@openchamber/sdk/ui';
 import { COLUMNS, type BeadDetail, type BeadSummary, type BoardResponse, type ChangedEvent, type Column, type Store } from '../shared.ts';
 import { openDetail, sessionLine } from './detail.ts';
 import { age, el } from './dom.ts';
@@ -10,6 +10,19 @@ import { injectStyles } from './styles.ts';
 const ALL = 'all';
 const VERSION_CHECK_MS = 4 * 60_000;
 const ALWAYS_SHOWN: Column[] = ['ready', 'waiting', 'in_progress', 'blocked', 'done'];
+const FOCUS_KEY = 'beads.focus';
+
+type Tone = 'success' | 'warning' | 'error' | 'info' | 'muted';
+const TONES: Record<Column, Tone> = { ready: 'success', waiting: 'muted', in_progress: 'info', blocked: 'error', deferred: 'muted', other: 'muted', done: 'muted' };
+type Lane = { id: string; label: string; tone: Tone; items: Item[] };
+
+const readFocus = (): boolean => {
+  try {
+    return localStorage.getItem(FOCUS_KEY) !== '0';
+  } catch {
+    return true;
+  }
+};
 
 const host = connectHost();
 
@@ -32,7 +45,8 @@ const state = {
   sessionIndex: indexSessions([]) as SessionIndex,
   query: '',
   doneOpen: false,
-  tab: 'in_progress' as Column,
+  tab: 'in_progress' as string,
+  focus: readFocus(),
   tabChosen: false,
   updatedAt: null as Date | null,
 };
@@ -76,8 +90,9 @@ const mount = (root: Element): void => {
   const toolbar = el('div', 'bd-toolbar');
   const projectSlot = el('div', 'bd-project');
   const searchSlot = el('div', 'bd-search');
+  const focusSlot = el('div', 'bd-focus');
   const updated = el('span', 'bd-updated');
-  toolbar.append(projectSlot, searchSlot, updated);
+  toolbar.append(projectSlot, searchSlot, focusSlot, updated);
   const tabsSlot = el('div', 'bd-tabs');
   const notice = el('div');
   const board = el('div', 'bd-board');
@@ -108,8 +123,24 @@ const mount = (root: Element): void => {
     items: [],
     activeId: state.tab,
     onChange: (id) => {
-      state.tab = id as Column;
+      state.tab = id;
       state.tabChosen = true;
+      render();
+    },
+  });
+
+  const focusSwitch = mountSwitch(focusSlot, {
+    label: state.t.focus,
+    checked: state.focus,
+    onChange: (checked) => {
+      state.focus = checked;
+      state.tabChosen = false;
+      focusSwitch.update({ checked });
+      try {
+        localStorage.setItem(FOCUS_KEY, checked ? '1' : '0');
+      } catch {
+        // Storage may be off in the sandboxed frame; the choice then lasts until reload.
+      }
       render();
     },
   });
@@ -144,15 +175,16 @@ const mount = (root: Element): void => {
 
   const card = (item: Item, showStore: boolean): HTMLElement => {
     const { bead } = item;
-    const node = el('button', bead.human && bead.column !== 'done' ? 'bd-card is-human' : 'bd-card');
+    const waitsOnYou = bead.column !== 'done' && (bead.human || (bead.sessionId !== null && stateOf(state.sessionIndex, bead.sessionId) === 'waiting'));
+    const node = el('button', `bd-card tone-${waitsOnYou ? 'warning' : TONES[bead.column]}`);
     node.type = 'button';
     node.addEventListener('click', () => showBead(item));
     const meta = el('div', 'bd-meta');
     meta.append(el('span', 'bd-id', bead.id));
-    if (bead.priority !== null) meta.append(el('span', undefined, `P${bead.priority}`));
+    if (bead.priority !== null) meta.append(el('span', bead.priority <= 1 ? `bd-prio is-p${bead.priority}` : undefined, `P${bead.priority}`));
     if (bead.type !== '') meta.append(el('span', undefined, bead.type));
     if (showStore) meta.append(el('span', 'bd-chip', state.labels.get(item.store.store) ?? item.store.prefix));
-    if (bead.human && bead.column !== 'done') meta.append(el('span', 'bd-chip', state.t.decision));
+    if (bead.human && bead.column !== 'done') meta.append(el('span', 'bd-chip is-decision', state.t.decision));
     meta.append(el('span', undefined, age(bead.column === 'done' ? bead.closedAt : bead.updatedAt)));
     node.append(meta, el('div', 'bd-title', bead.title));
     if (bead.column !== 'done') {
@@ -234,18 +266,32 @@ const mount = (root: Element): void => {
     }
 
     const groups = new Map<Column, Item[]>(COLUMNS.map((c) => [c, []]));
-    for (const item of visible()) groups.get(item.bead.column)?.push(item);
-    const columns = COLUMNS.filter((c) => ALWAYS_SHOWN.includes(c) || (groups.get(c)?.length ?? 0) > 0);
+    const forYou: Item[] = [];
+    for (const item of visible()) {
+      const { bead } = item;
+      const waits = bead.column !== 'done' && (bead.human || (bead.sessionId !== null && stateOf(state.sessionIndex, bead.sessionId) === 'waiting'));
+      if (state.focus && waits) forYou.push(item);
+      else groups.get(bead.column)?.push(item);
+    }
+    const lanes: Lane[] = state.focus
+      ? [
+          { id: 'you', label: t.focusYou, tone: 'warning', items: forYou },
+          { id: 'blocked', label: t.columns.blocked, tone: 'error', items: groups.get('blocked') ?? [] },
+          { id: 'ready', label: t.focusReady, tone: 'success', items: groups.get('ready') ?? [] },
+        ]
+      : COLUMNS.filter((c) => ALWAYS_SHOWN.includes(c) || (groups.get(c)?.length ?? 0) > 0).map((c) => ({ id: c, label: t.columns[c], tone: TONES[c], items: groups.get(c) ?? [] }));
     const showStore = state.selection === ALL;
 
     if (state.phone) {
       tabsSlot.hidden = false;
-      if (!state.tabChosen || !columns.includes(state.tab)) {
-        state.tab = (['in_progress', 'blocked', 'ready', 'waiting'] as Column[]).find((c) => (groups.get(c)?.length ?? 0) > 0) ?? 'in_progress';
+      if (!state.tabChosen || !lanes.some((l) => l.id === state.tab)) {
+        const order = state.focus ? ['you', 'blocked', 'ready'] : ['in_progress', 'blocked', 'ready', 'waiting'];
+        state.tab = order.find((id) => (lanes.find((l) => l.id === id)?.items.length ?? 0) > 0) ?? order[0];
       }
-      tabs.update({ activeId: state.tab, items: columns.map((c) => ({ id: c, label: t.columns[c], count: groups.get(c)?.length ?? 0 })) });
-      const list = el('div', 'bd-single');
-      const chosen = groups.get(state.tab) ?? [];
+      tabs.update({ activeId: state.tab, items: lanes.map((l) => ({ id: l.id, label: l.label, count: l.items.length })) });
+      const lane = lanes.find((l) => l.id === state.tab);
+      const list = el('div', `bd-single tone-${lane?.tone ?? 'muted'}`);
+      const chosen = lane?.items ?? [];
       if (chosen.length === 0) list.append(el('div', 'bd-none', t.empty));
       for (const item of chosen) list.append(card(item, showStore));
       if (state.tab === 'done' && olderDone() > 0) list.append(el('div', 'bd-more', t.olderDone(olderDone())));
@@ -255,17 +301,17 @@ const mount = (root: Element): void => {
     }
 
     tabsSlot.hidden = true;
-    const row = el('div', 'bd-columns');
-    for (const column of columns) {
-      const list = groups.get(column) ?? [];
-      const collapsed = column === 'done' && !state.doneOpen;
-      const section = el('section', collapsed ? 'bd-column is-collapsed' : 'bd-column');
-      section.dataset.column = column;
+    const row = el('div', state.focus ? 'bd-columns is-focus' : 'bd-columns');
+    for (const lane of lanes) {
+      const list = lane.items;
+      const collapsed = lane.id === 'done' && !state.doneOpen;
+      const section = el('section', `bd-column tone-${lane.tone}${collapsed ? ' is-collapsed' : ''}`);
+      section.dataset.column = lane.id;
       const head = el('div', 'bd-column-head');
-      const name = el('span', undefined, t.columns[column]);
-      name.append(el('span', 'bd-count', String(list.length)));
+      const name = el('span', 'bd-column-name');
+      name.append(el('span', 'bd-swatch'), el('span', undefined, lane.label), el('span', 'bd-count', String(list.length)));
       head.append(name);
-      if (column === 'done') {
+      if (lane.id === 'done') {
         const toggle = el('button', 'bd-toggle', collapsed ? t.show : t.hide);
         toggle.type = 'button';
         toggle.addEventListener('click', () => {
@@ -279,7 +325,7 @@ const mount = (root: Element): void => {
         const cards = el('div', 'bd-cards');
         if (list.length === 0) cards.append(el('div', 'bd-none', t.empty));
         for (const item of list) cards.append(card(item, showStore));
-        if (column === 'done' && olderDone() > 0) cards.append(el('div', 'bd-more', t.olderDone(olderDone())));
+        if (lane.id === 'done' && olderDone() > 0) cards.append(el('div', 'bd-more', t.olderDone(olderDone())));
         section.append(cards);
       }
       row.append(section);
@@ -411,6 +457,7 @@ const mount = (root: Element): void => {
 
   rerender = () => {
     search.update({ placeholder: state.t.search });
+    focusSwitch.update({ label: state.t.focus });
     render();
   };
   render();
