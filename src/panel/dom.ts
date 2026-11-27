@@ -1,3 +1,8 @@
+import type { Column } from '../shared.ts';
+
+export type Tone = 'success' | 'warning' | 'error' | 'info' | 'muted';
+export const TONES: Record<Column, Tone> = { ready: 'success', waiting: 'muted', in_progress: 'info', blocked: 'error', deferred: 'muted', other: 'muted', done: 'muted' };
+
 export const el = <K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] => {
   const node = document.createElement(tag);
   if (className !== undefined) node.className = className;

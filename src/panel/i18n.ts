@@ -22,6 +22,9 @@ const en = {
   olderDone: (n: number) => `${n} closed earlier`,
   decision: 'Your decision',
   focus: 'Focus',
+  agent: 'Agent',
+  showAll: 'Show all',
+  showLess: 'Show less',
   focusYou: 'Waiting for you',
   focusReady: 'Can start now',
   session: {
@@ -70,6 +73,9 @@ const pl: typeof en = {
   olderDone: (n: number) => `${n} zamkniętych wcześniej`,
   decision: 'Twoja decyzja',
   focus: 'Fokus',
+  agent: 'Agent',
+  showAll: 'Pokaż całość',
+  showLess: 'Zwiń',
   focusYou: 'Czeka na Ciebie',
   focusReady: 'Można zacząć',
   session: {

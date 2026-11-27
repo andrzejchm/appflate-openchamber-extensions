@@ -2,7 +2,7 @@ import { connectHost, HostRequestError, type GuestProject, type GuestSessionReco
 import { applyHostReady, mountBanner, mountEmpty, mountSearchField, mountSelect, mountSpinner, mountSwitch, mountTabs } from '@openchamber/sdk/ui';
 import { COLUMNS, type BeadDetail, type BeadSummary, type BoardResponse, type ChangedEvent, type Column, type Store } from '../shared.ts';
 import { openDetail, sessionLine } from './detail.ts';
-import { age, el } from './dom.ts';
+import { age, el, TONES, type Tone } from './dom.ts';
 import { stringsFor, type Strings } from './i18n.ts';
 import { indexSessions, stateOf, type SessionIndex } from './sessions.ts';
 import { injectStyles } from './styles.ts';
@@ -12,8 +12,6 @@ const VERSION_CHECK_MS = 4 * 60_000;
 const ALWAYS_SHOWN: Column[] = ['ready', 'waiting', 'in_progress', 'blocked', 'done'];
 const FOCUS_KEY = 'beads.focus';
 
-type Tone = 'success' | 'warning' | 'error' | 'info' | 'muted';
-const TONES: Record<Column, Tone> = { ready: 'success', waiting: 'muted', in_progress: 'info', blocked: 'error', deferred: 'muted', other: 'muted', done: 'muted' };
 type Lane = { id: string; label: string; tone: Tone; items: Item[] };
 
 const readFocus = (): boolean => {
@@ -154,6 +152,8 @@ const mount = (root: Element): void => {
       sessions: () => state.sessionIndex,
       load: () => call<{ bead: BeadDetail }>('GET', '/bead', { query: { store: item.store.store, id: item.bead.id } }).then((r) => r.bead),
       openSession: (id) => host.openSession(id),
+      openUrl: (href) => host.openUrl(href),
+      beadTitle: (id) => items().find((i) => i.bead.id === id)?.bead.title ?? null,
       openBead: (id) => {
         const found = items().find((i) => i.bead.id === id);
         if (found !== undefined) showBead(found);

@@ -1,10 +1,13 @@
-import { mountBadge, mountBanner, mountButton, mountSpinner } from '@openchamber/sdk/ui';
-import type { BeadDetail, BeadSummary, Dependency } from '../shared.ts';
-import { el } from './dom.ts';
+import { mountBanner, mountButton, mountSpinner } from '@openchamber/sdk/ui';
+import type { BeadDetail, BeadSummary, Comment, Dependency } from '../shared.ts';
+import { age, el, TONES } from './dom.ts';
 import type { Strings } from './i18n.ts';
+import { renderMarkdown, type RenderOptions } from './markdown.ts';
 import { stateOf, tone, type SessionIndex } from './sessions.ts';
 
 const MAX_COMMENTS = 40;
+const LONG_COMMENT = 700;
+const AGENT_AUTHOR = /^opencode:(ses_[A-Za-z0-9]{16,})$/;
 
 export type DetailOptions = {
   t: Strings;
@@ -13,11 +16,15 @@ export type DetailOptions = {
   load: () => Promise<BeadDetail>;
   openSession: (id: string) => Promise<void>;
   openBead: (id: string) => void;
+  openUrl: (href: string) => Promise<void>;
+  beadTitle: (id: string) => string | null;
 };
 
-const section = (title: string): HTMLElement => {
-  const node = el('div', 'bd-section');
-  node.append(el('h3', undefined, title));
+const section = (title: string, count?: number): HTMLElement => {
+  const node = el('section', 'bd-section');
+  const head = el('h3', undefined, title);
+  if (count !== undefined) head.append(el('span', 'bd-count', String(count)));
+  node.append(head);
   return node;
 };
 
@@ -56,15 +63,9 @@ export const openDetail = (summary: BeadSummary, options: DetailOptions): (() =>
   document.addEventListener('keydown', onKey);
   backdrop.addEventListener('click', (e) => e.target === backdrop && close());
 
-  const head = el('div', 'bd-sheet-head');
-  const closeButton = el('button', 'bd-close', '×');
-  closeButton.type = 'button';
-  closeButton.setAttribute('aria-label', t.close);
-  closeButton.addEventListener('click', close);
-  head.append(el('h2', 'bd-sheet-title', summary.title), closeButton);
   const notice = el('div');
-  const body = el('div', 'bd-section');
-  sheet.append(head, notice, body);
+  const body = el('div', 'bd-sheet-body');
+  sheet.append(notice, body);
   document.body.append(backdrop);
   sheet.focus();
 
@@ -75,65 +76,122 @@ export const openDetail = (summary: BeadSummary, options: DetailOptions): (() =>
   const open = (id: string): void => {
     options.openSession(id).catch(fail);
   };
+  const goBead = (id: string): void => {
+    if (options.beadTitle(id) === null) return;
+    close();
+    options.openBead(id);
+  };
+
+  const md = (): RenderOptions => {
+    const index = options.sessions();
+    return {
+      isBead: (id) => options.beadTitle(id) !== null,
+      beadTitle: options.beadTitle,
+      openBead: goBead,
+      openSession: open,
+      sessionTitle: (id) => index.byId.get(id)?.title ?? null,
+      openUrl: (href) => void options.openUrl(href).catch(fail),
+    };
+  };
 
   const depList = (title: string, deps: Dependency[]): HTMLElement | null => {
     if (deps.length === 0) return null;
-    const part = section(title);
+    const part = section(title, deps.length);
+    const list = el('div', 'bd-deps');
     for (const dep of deps) {
-      const row = el('div', 'bd-dep');
-      const link = el('button', 'bd-link bd-id', dep.id);
-      link.type = 'button';
-      link.addEventListener('click', () => {
-        close();
-        options.openBead(dep.id);
-      });
-      row.append(link, el('span', undefined, dep.title ?? ''), el('span', 'bd-chip', dep.status ?? dep.type));
-      part.append(row);
+      const row = el('button', `bd-dep${dep.status === 'closed' ? ' is-closed' : ''}`);
+      row.type = 'button';
+      row.addEventListener('click', () => goBead(dep.id));
+      row.append(el('span', `bd-status is-${dep.status ?? 'open'}`, dep.status ?? dep.type), el('span', 'bd-id', dep.id), el('span', 'bd-dep-title', dep.title ?? ''));
+      list.append(row);
     }
+    part.append(list);
     return part;
+  };
+
+  const comment = (c: Comment, expanded: boolean): HTMLElement => {
+    const item = el('article', 'bd-comment');
+    const head = el('div', 'bd-comment-head');
+    const agent = c.author.match(AGENT_AUTHOR)?.[1];
+    const avatar = el('span', `bd-avatar${agent !== undefined ? ' is-agent' : ''}`, agent !== undefined ? '◆' : (c.author.trim()[0] ?? '?').toUpperCase());
+    head.append(avatar);
+    if (agent !== undefined) {
+      const who = el('button', 'bd-link bd-author', options.sessions().byId.get(agent)?.title ?? t.agent);
+      who.type = 'button';
+      who.title = agent;
+      who.addEventListener('click', () => open(agent));
+      head.append(who);
+    } else head.append(el('span', 'bd-author', c.author || '—'));
+    const at = new Date(c.createdAt);
+    const when = el('span', 'bd-when', Number.isNaN(at.getTime()) ? c.createdAt : age(c.createdAt));
+    if (!Number.isNaN(at.getTime())) when.title = at.toLocaleString(options.locale, { dateStyle: 'medium', timeStyle: 'short' });
+    head.append(when);
+    const text = renderMarkdown(c.text, md());
+    item.append(head, text);
+    if (!expanded && c.text.length > LONG_COMMENT) {
+      text.classList.add('is-clamped');
+      const more = el('button', 'bd-more-toggle', t.showAll);
+      more.type = 'button';
+      more.addEventListener('click', () => {
+        const clamped = text.classList.toggle('is-clamped');
+        more.textContent = clamped ? t.showAll : t.showLess;
+      });
+      item.append(more);
+    }
+    return item;
   };
 
   const draw = (bead: BeadSummary | BeadDetail): void => {
     const index = options.sessions();
     body.replaceChildren();
 
-    const tags = el('div', 'bd-row');
-    mountBadge(tags, { label: t.columns[bead.column], tone: 'primary' });
-    if (bead.human) mountBadge(tags, { label: t.decision, tone: 'warning' });
-    tags.append(el('span', 'bd-id bd-chip', bead.id));
-    if (bead.priority !== null) tags.append(el('span', 'bd-chip', `P${bead.priority}`));
-    if (bead.type !== '') tags.append(el('span', 'bd-chip', bead.type));
-    for (const label of bead.labels) tags.append(el('span', 'bd-chip', label));
-    body.append(tags);
+    const head = el('header', `bd-sheet-head tone-${bead.human && bead.column !== 'done' ? 'warning' : TONES[bead.column]}`);
+    const meta = el('div', 'bd-meta');
+    meta.append(el('span', 'bd-status-pill', t.columns[bead.column]), el('span', 'bd-id', bead.id));
+    if (bead.priority !== null) meta.append(el('span', bead.priority <= 1 ? `bd-prio is-p${bead.priority}` : undefined, `P${bead.priority}`));
+    if (bead.type !== '') meta.append(el('span', undefined, bead.type));
+    const closeButton = el('button', 'bd-close', '×');
+    closeButton.type = 'button';
+    closeButton.setAttribute('aria-label', t.close);
+    closeButton.addEventListener('click', close);
+    const top = el('div', 'bd-sheet-top');
+    top.append(meta, closeButton);
+    head.append(top, el('h2', 'bd-sheet-title', bead.title));
+    const chips = el('div', 'bd-row');
+    if (bead.human && bead.column !== 'done') chips.append(el('span', 'bd-chip is-decision', t.decision));
+    for (const label of bead.labels.filter((l) => l !== 'human')) chips.append(el('span', 'bd-chip', label));
+    if (chips.childElementCount > 0) head.append(chips);
+    body.append(head);
 
     const session = sessionLine(t, index, bead);
-    if (session !== null || bead.sessionId !== null) {
-      const row = el('div', 'bd-row');
-      if (session !== null) row.append(session);
-      const sessionId = bead.sessionId;
-      if (sessionId !== null) mountButton(row, { label: t.openSession, size: 'sm', onClick: () => open(sessionId) });
-      body.append(row);
-    }
-
-    if (bead.workers.length > 0) {
-      const part = section(t.workers);
-      for (const worker of bead.workers) {
-        const state = stateOf(index, worker);
-        const row = el('div', 'bd-worker');
-        row.append(el('span', `bd-dot is-${tone(state)}`));
-        const record = index.byId.get(worker);
-        row.append(el('span', undefined, record?.title ?? worker));
-        row.append(el('span', 'bd-chip', t.session[state]));
-        mountButton(row, { label: t.openSession, size: 'xs', variant: 'outline', onClick: () => open(worker) });
-        part.append(row);
+    if (session !== null || bead.next !== null || bead.workers.length > 0) {
+      const box = el('div', 'bd-status-box');
+      if (session !== null || bead.sessionId !== null) {
+        const row = el('div', 'bd-row bd-status-row');
+        if (session !== null) row.append(session);
+        const sessionId = bead.sessionId;
+        if (sessionId !== null) mountButton(row, { label: t.openSession, size: 'sm', onClick: () => open(sessionId) });
+        box.append(row);
       }
-      body.append(part);
-    }
-
-    if (bead.next !== null) {
-      const part = section(t.next);
-      part.append(el('p', 'bd-text', bead.next));
-      body.append(part);
+      if (bead.next !== null) {
+        const next = el('div', 'bd-next-box');
+        next.append(el('span', 'md-label', t.next), renderMarkdown(bead.next, md()));
+        box.append(next);
+      }
+      if (bead.workers.length > 0) {
+        const workers = el('div', 'bd-workers');
+        for (const worker of bead.workers) {
+          const state = stateOf(index, worker);
+          const row = el('button', 'bd-worker');
+          row.type = 'button';
+          row.title = t.session[state];
+          row.addEventListener('click', () => open(worker));
+          row.append(el('span', `bd-dot is-${tone(state)}${state === 'running' ? ' is-pulse' : ''}`), el('span', 'bd-worker-title', index.byId.get(worker)?.title ?? worker));
+          workers.append(row);
+        }
+        box.append(workers);
+      }
+      body.append(box);
     }
 
     if (!('description' in bead)) {
@@ -145,30 +203,26 @@ export const openDetail = (summary: BeadSummary, options: DetailOptions): (() =>
 
     if (bead.closeReason !== null) {
       const part = section(t.closeReason);
-      part.append(el('p', 'bd-text', bead.closeReason));
+      part.append(renderMarkdown(bead.closeReason, md()));
       body.append(part);
     }
     if (bead.description !== '') {
       const part = section(t.description);
-      part.append(el('p', 'bd-text', bead.description));
+      part.append(renderMarkdown(bead.description, md()));
       body.append(part);
     }
     if (bead.notes !== '') {
       const part = section(t.notes);
-      part.append(el('p', 'bd-text', bead.notes));
+      part.append(renderMarkdown(bead.notes, md()));
       body.append(part);
     }
     for (const part of [depList(t.dependsOn, bead.dependsOn), depList(t.dependents, bead.dependents)]) if (part !== null) body.append(part);
 
-    const comments = section(t.comments);
-    if (bead.comments.length === 0) comments.append(el('p', 'bd-next', t.noComments));
-    for (const comment of bead.comments.slice(0, MAX_COMMENTS)) {
-      const item = el('div', 'bd-comment');
-      const at = new Date(comment.createdAt);
-      const when = Number.isNaN(at.getTime()) ? comment.createdAt : at.toLocaleString(options.locale, { dateStyle: 'medium', timeStyle: 'short' });
-      item.append(el('div', 'bd-comment-head', `${comment.author} · ${when}`), el('p', 'bd-text', comment.text));
-      comments.append(item);
-    }
+    const comments = section(t.comments, bead.comments.length);
+    if (bead.comments.length === 0) comments.append(el('p', 'bd-none', t.noComments));
+    const thread = el('div', 'bd-thread');
+    bead.comments.slice(0, MAX_COMMENTS).forEach((c, i) => thread.append(comment(c, i === 0)));
+    comments.append(thread);
     body.append(comments);
   };
 
