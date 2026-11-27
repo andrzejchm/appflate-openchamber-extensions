@@ -1,22 +1,61 @@
 # Beads for OpenChamber
 
-Read-only board of the [beads](https://github.com/gastownhall/beads) (`bd`) stores of your OpenChamber projects, with a link to the session that holds each bead.
+An [OpenChamber](https://github.com/btriapitsyn/openchamber) extension that shows the [beads](https://github.com/gastownhall/beads) (`bd`) issues of all your projects on one board. Every card links to the agent session that holds the bead, so you can jump straight into the work.
 
-- Opens from **Pages → Beads** (full screen) or the rail icon; works on the phone.
-- One store per repository: projects and worktrees that share a store (`bd where`) show once.
-- Columns: Ready, Waiting on dependency (open with an open `blocks` dependency), In progress, Blocked, Deferred, Done (last 14 days).
-- **Open session** opens the session named by the bead's `assignee` (`opencode:<session id>`, set by `bd update --claim --actor`). Worker sessions are the `ses_…` ids found in comments and notes. Card dots show live state from OpenChamber: working, waiting for you, idle.
-- Never writes: the service runs only `bd where` and `bd export`.
+## What you get
 
-## Refresh without polling
+- **A board per project, or all projects at once.** It covers every OpenChamber project that has a `.beads` store. Worktrees and clones that share a store show up once.
+- **Columns:** Ready, Waiting on a dependency, In progress, Blocked, Deferred, and Done (the last 14 days, loaded when you expand it).
+- **Focus mode** (on by default) keeps only what needs attention: beads waiting for you (the `human` label, or a session waiting on your answer), blocked beads, and beads ready to start.
+- **Session links.** The **Open session** button opens the session named in the bead's assignee (`opencode:<session id>`). Worker sessions mentioned in comments (`ses_…`) appear as extra links. A dot on each card shows whether that session is working, waiting for you, idle, or gone.
+- **Cards** show the id, priority, type, title, the last `Next:` line from the comments, epic progress (for example `3/5 closed`), and a **No movement N d** chip on in-progress beads nobody has touched for 3 days.
+- **Bead details** show the description, notes, dependencies and comments as rendered Markdown. Bead ids, session ids and links are clickable, and clicking the bead id copies it.
+- **Comments.** You can add a comment to a bead. If **Tell the session** is on, the session holding the bead also gets a message asking it to read the comment.
+- **Search** by id, title, label, assignee or next step.
+- **Works on the phone,** in Polish and English (it follows OpenChamber's language).
 
-`bd export` costs about a second of CPU per store, so the board never polls it. The service watches each store's Dolt `manifest` files; reads change their mtime but not their content, writes change the content. A changed manifest triggers one `bd export` for that store and a `changed` event to the open page. The page also compares versions every 4 minutes while visible, which keeps the service alive and catches a missed event.
+## Requirements
 
-## Develop
+- OpenChamber 2.8.0 or newer.
+- `bd` on the `PATH` of the machine running OpenChamber. The extension also looks in `/opt/homebrew/bin` and `/usr/local/bin`, and you can set `BD_BIN` to point at it.
+- Projects with a beads store (`bd init`).
+
+The session links rely on agents claiming beads with `opencode:<session id>` as the assignee, for example `bd update <id> --claim --actor opencode:$OPENCODE_SESSION_ID`.
+
+## Install
+
+In OpenChamber, open **Settings → Extensions → Add** and paste:
+
+```
+https://github.com/andrzejchm/openchamber-beads
+```
+
+Then approve the permissions it asks for:
+
+- **sessions:** reads your session list and live status, and opens sessions.
+- **local service, may run `bd`:** a small Node process that reads the stores.
+- **session control:** sends the comment notice to a session. It is used only when you add a comment with **Tell the session** on.
+
+The board opens from **Pages → Beads**, or from its icon on the side rail. Because it was installed from git, OpenChamber offers an update whenever a new version is pushed here.
+
+## What it writes
+
+Nothing, unless you add a comment. To read, the service runs only `bd where` and `bd export`. Adding a comment runs `bd comments add` on that one bead.
+
+## How it stays fresh without polling
+
+`bd export` takes about a second of CPU per store, so the board never polls it. The service watches each store's Dolt `manifest` files instead. Reading a store changes only their modification time, while a write changes their content. When the content changes, the service runs one `bd export` for that store and tells the open page to update. While the page is visible it also checks the version every 4 minutes, which catches a missed change.
+
+## Development
+
+See [AGENTS.md](AGENTS.md).
 
 ```bash
 npm install
-npm run check   # typecheck, tests, build
+npm run check              # typecheck, tests, build
+node dev/harness.mjs       # preview at http://127.0.0.1:47900/ without OpenChamber
 ```
 
-Install: OpenChamber → Settings → Extensions → Add → this folder, approve the local service. The built `panel/main.js` and `service/main.js` are committed because OpenChamber never compiles.
+## License
+
+MIT

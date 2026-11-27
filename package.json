@@ -45,5 +45,9 @@
       },
       "sessionControl": {}
     }
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/andrzejchm/openchamber-beads"
   }
 }
