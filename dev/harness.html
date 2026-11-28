@@ -31,6 +31,8 @@
       const ok = (id, payload) => post({ type: 'result', id, ok: true, ...(payload === undefined ? {} : { payload }) });
       const subs = new Map();
       const phone = params.get('phone') === '1';
+      // ?lastVisit=<ISO time> pretends the page was last open then, to preview "changed since your last visit".
+      if (params.has('lastVisit')) localStorage.setItem('beads-harness:beads.visit', JSON.stringify({ baseline: null, seen: params.get('lastVisit') }));
 
       const snapshot = async (query) => {
         if (query.kind === 'projects') return { kind: 'projects', state: 'ready', projects: await (await fetch('/projects')).json() };
@@ -66,6 +68,15 @@
         if (m.type === 'workspace-read') { ok(m.id, await snapshot(m.payload)); return; }
         if (m.type === 'workspace-unsubscribe') { subs.delete(m.payload.subscriptionId); return; }
         if (m.type === 'open-session') { log(`open-session ${m.payload.sessionId}`); ok(m.id); return; }
+        if (m.type === 'storage') {
+          const p = m.payload; const key = `beads-harness:${p.key}`;
+          if (p.op === 'get') { const raw = localStorage.getItem(key); ok(m.id, { storage: true, op: 'get', found: raw !== null, value: raw === null ? null : JSON.parse(raw) }); return; }
+          if (p.op === 'set') localStorage.setItem(key, JSON.stringify(p.value));
+          if (p.op === 'delete') localStorage.removeItem(key);
+          ok(m.id, { storage: true, op: p.op, ...(p.op === 'keys' ? { keys: [] } : {}) });
+          return;
+        }
+        if (m.type === 'badge') { document.title = `badge ${m.payload.count}`; log(`badge ${m.payload.count}`); if (m.id) ok(m.id); return; }
         if (m.id) ok(m.id);
       });
 

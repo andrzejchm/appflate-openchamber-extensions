@@ -82,6 +82,12 @@ html, body { margin: 0; height: 100%; background: var(--oc-bg); color: var(--oc-
 .bd-copy { background: none; border: none; padding: 0 2px; cursor: pointer; border-radius: 4px; }
 .bd-copy:hover { background: var(--oc-hover); color: var(--oc-fg); }
 .bd-chip.is-stale { color: var(--oc-warning-text); border-color: color-mix(in srgb, var(--oc-warning) 45%, transparent); }
+.bd-chip.is-blocking { color: var(--oc-error-text); border-color: color-mix(in srgb, var(--oc-error) 45%, transparent); }
+.bd-new-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--oc-primary); flex: none; }
+.bd-card.is-changed { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--oc-primary) 55%, transparent); }
+.bd-waits { font-size: 12px; color: var(--oc-muted); }
+.bd-changed { display: flex; align-items: center; gap: 8px; padding: 4px 12px; font-size: 12px; color: var(--oc-muted); }
+.bd-changed[hidden] { display: none; }
 .bd-chip.is-complete { color: var(--oc-success-text); border-color: color-mix(in srgb, var(--oc-success) 45%, transparent); }
 .bd-composer { display: flex; flex-direction: column; gap: 8px; }
 .bd-input { width: 100%; box-sizing: border-box; resize: vertical; min-height: 64px; font: inherit; font-size: 13.5px; color: var(--oc-fg); background: var(--oc-elevated); border: 1px solid var(--oc-border); border-radius: var(--oc-radius); padding: 8px 10px; }

@@ -284,6 +284,9 @@ var parseExport = (jsonl, now = Date.now()) => {
         if (match[0] !== sessionId && !workers.includes(match[0])) workers.push(match[0]);
       }
     }
+    const blocks = rowStatus === "closed" ? [] : (dependents.get(id) ?? []).filter((d) => d.type === "blocks" && d.status !== null && d.status !== "closed").map((d) => d.id);
+    const updatedAt = str(row.updated_at);
+    const activityAt = [updatedAt, comments[0]?.createdAt ?? null].reduce((a, b) => b !== null && b !== "" && (a === null || b > a) ? b : a, null);
     const kids = (dependents.get(id) ?? []).filter((d) => d.type === "parent-child");
     const children = kids.length === 0 ? null : { done: kids.filter((d) => d.status === "closed").length, total: kids.length };
     const labels = Array.isArray(row.labels) ? row.labels.map(String) : [];
@@ -300,10 +303,12 @@ var parseExport = (jsonl, now = Date.now()) => {
       sessionId,
       workers: workers.slice(0, WORKERS_MAX),
       waitingOn,
+      blocks,
       next,
       commentCount: comments.length,
       children,
-      updatedAt: str(row.updated_at),
+      updatedAt,
+      activityAt,
       closedAt
     };
     board.push(summary);

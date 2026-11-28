@@ -78,3 +78,11 @@ test('counts epic children from parent-child links only', () => {
   assert.deepEqual(board.find((b) => b.id === 'p-9')?.children, { done: 0, total: 1 });
   assert.equal(board.find((b) => b.id === 'p-1')?.children, null);
 });
+
+test('lists the open beads a bead blocks and its latest activity', () => {
+  const { details } = parseExport(jsonl, NOW);
+  assert.deepEqual(details.get('p-1')?.blocks, ['p-2']);
+  assert.deepEqual(details.get('p-9')?.blocks, []);
+  assert.equal(details.get('p-4')?.activityAt, '2026-11-27T10:00:00Z');
+  assert.equal(details.get('p-1')?.activityAt, '2026-11-26T00:00:00Z');
+});

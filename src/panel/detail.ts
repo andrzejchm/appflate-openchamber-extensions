@@ -269,6 +269,16 @@ export const openDetail = (summary: BeadSummary, options: DetailOptions): (() =>
       return;
     }
 
+    const openFirst = (deps: Dependency[]): Dependency[] => [...deps].sort((a, b) => Number(a.status === 'closed') - Number(b.status === 'closed'));
+    const of = (deps: Dependency[], type: string | null): Dependency[] =>
+      openFirst(deps.filter((d) => (type === null ? d.type !== 'blocks' && d.type !== 'parent-child' : d.type === type)));
+    const groups = [
+      depList(t.deps.waitsOn, of(bead.dependsOn, 'blocks')),
+      depList(t.deps.blocks, of(bead.dependents, 'blocks')),
+      depList(t.deps.parent, of(bead.dependsOn, 'parent-child')),
+    ];
+    for (const part of groups) if (part !== null) body.append(part);
+
     if (bead.closeReason !== null) {
       const part = section(t.closeReason);
       part.append(renderMarkdown(bead.closeReason, md()));
@@ -284,7 +294,13 @@ export const openDetail = (summary: BeadSummary, options: DetailOptions): (() =>
       part.append(renderMarkdown(bead.notes, md()));
       body.append(part);
     }
-    for (const part of [depList(t.dependsOn, bead.dependsOn), depList(t.dependents, bead.dependents)]) if (part !== null) body.append(part);
+    // Long lists such as an epic's subtasks go below the text, so the description stays near the top.
+    for (const part of [
+      depList(t.deps.children, of(bead.dependents, 'parent-child')),
+      depList(t.deps.related, [...of(bead.dependsOn, null), ...of(bead.dependents, null)]),
+    ]) {
+      if (part !== null) body.append(part);
+    }
 
     const comments = section(t.comments, bead.comments.length);
     comments.append(composer(bead));

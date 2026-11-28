@@ -20,10 +20,12 @@ export type BeadSummary = {
   sessionId: string | null;
   workers: string[];
   waitingOn: string[];
+  blocks: string[];
   next: string | null;
   commentCount: number;
   children: { done: number; total: number } | null;
   updatedAt: string | null;
+  activityAt: string | null;
   closedAt: string | null;
 };
 

@@ -11,6 +11,14 @@ const ALL = 'all';
 const VERSION_CHECK_MS = 4 * 60_000;
 const ALWAYS_SHOWN: Column[] = ['ready', 'waiting', 'in_progress', 'blocked', 'done'];
 const FOCUS_KEY = 'beads.focus';
+const PROJECT_KEY = 'beads.project';
+const VISIT_KEY = 'beads.visit';
+const OPENED_KEY = 'beads.opened';
+// Away for longer than this and the next look counts as a new visit; frames reload on every session switch.
+const VISIT_GAP_MS = 15 * 60_000;
+const HEARTBEAT_MS = 60_000;
+
+type Visit = { baseline: string | null; seen: string };
 
 type Lane = { id: string; label: string; tone: Tone; items: Item[] };
 
@@ -40,7 +48,23 @@ const state = {
   focus: true,
   tabChosen: false,
   updatedAt: null as Date | null,
+  visit: null as Visit | null,
+  opened: {} as Record<string, string>,
+  onlyChanged: false,
+  badge: -1,
 };
+
+const beadKey = (store: Store, bead: BeadSummary): string => `${store.store}|${bead.id}`;
+
+const isChanged = (store: Store, bead: BeadSummary): boolean => {
+  const baseline = state.visit?.baseline ?? null;
+  if (baseline === null || bead.activityAt === null || bead.activityAt <= baseline) return false;
+  const opened = state.opened[beadKey(store, bead)];
+  return opened === undefined || opened < bead.activityAt;
+};
+
+const waitsOnYou = (bead: BeadSummary): boolean =>
+  bead.column !== 'done' && (bead.human || (bead.sessionId !== null && stateOf(state.sessionIndex, bead.sessionId) === 'waiting'));
 
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
@@ -86,8 +110,19 @@ const mount = (root: Element): void => {
   toolbar.append(projectSlot, searchSlot, focusSlot, updated);
   const tabsSlot = el('div', 'bd-tabs');
   const notice = el('div');
+  const changedBar = el('div', 'bd-changed');
+  const changedText = el('span');
+  const changedToggle = el('button', 'bd-toggle');
+  changedToggle.type = 'button';
+  changedToggle.addEventListener('click', () => {
+    state.onlyChanged = !state.onlyChanged;
+    state.tabChosen = false;
+    render();
+  });
+  changedBar.append(el('span', 'bd-new-dot'), changedText, changedToggle);
+  changedBar.hidden = true;
   const board = el('div', 'bd-board');
-  app.append(toolbar, tabsSlot, notice, board);
+  app.append(toolbar, tabsSlot, notice, changedBar, board);
   root.append(app);
 
   const projectSelect = mountSelect(projectSlot, {
@@ -97,6 +132,7 @@ const mount = (root: Element): void => {
     onChange: (id) => {
       state.selection = id;
       projectSelect.update({ value: id });
+      void host.storage.set(PROJECT_KEY, id).catch(() => undefined);
       void ensureBoards();
       render();
     },
@@ -143,9 +179,56 @@ const mount = (root: Element): void => {
     })
     .catch(() => undefined);
 
+  const storedProject: Promise<string | null> = host.storage
+    .get(PROJECT_KEY)
+    .then((v) => (typeof v === 'string' ? v : null))
+    .catch(() => null);
+
+  const saveOpened = (): void => {
+    const baseline = state.visit?.baseline ?? null;
+    // Only beads changed after the baseline need remembering; older entries can never matter again.
+    if (baseline !== null) for (const [key, at] of Object.entries(state.opened)) if (at <= baseline) delete state.opened[key];
+    void host.storage.set(OPENED_KEY, state.opened).catch(() => undefined);
+  };
+
+  let visitReady = false;
+  const touchVisit = (): void => {
+    if (!visitReady) return;
+    const now = new Date().toISOString();
+    const last = state.visit;
+    const fresh = last === null || Date.now() - Date.parse(last.seen) > VISIT_GAP_MS;
+    state.visit = { baseline: fresh ? (last?.seen ?? null) : last.baseline, seen: now };
+    void host.storage.set(VISIT_KEY, state.visit).catch(() => undefined);
+    if (fresh) {
+      saveOpened();
+      render();
+    }
+  };
+  void Promise.all([host.storage.get(VISIT_KEY).catch(() => undefined), host.storage.get(OPENED_KEY).catch(() => undefined)]).then(([visit, opened]) => {
+    const v = visit as Partial<Visit> | undefined;
+    if (v !== undefined && v !== null && typeof v.seen === 'string') state.visit = { baseline: typeof v.baseline === 'string' ? v.baseline : null, seen: v.seen };
+    if (opened !== null && typeof opened === 'object') state.opened = opened as Record<string, string>;
+    visitReady = true;
+    touchVisit();
+    render();
+  });
+
+  const updateBadge = (): void => {
+    let count = 0;
+    for (const loaded of state.boards.values()) for (const bead of loaded.beads) if (waitsOnYou(bead)) count += 1;
+    if (count === state.badge) return;
+    state.badge = count;
+    void host.setBadge(count === 0 ? null : count).catch(() => undefined);
+  };
+
   let closeDetail: (() => void) | null = null;
   const showBead = (item: Item): void => {
     closeDetail?.();
+    if (item.bead.activityAt !== null && isChanged(item.store, item.bead)) {
+      state.opened[beadKey(item.store, item.bead)] = item.bead.activityAt;
+      saveOpened();
+      render();
+    }
     closeDetail = openDetail(item.bead, {
       t: state.t,
       locale: state.locale,
@@ -172,24 +255,27 @@ const mount = (root: Element): void => {
 
   const visible = (): Item[] => {
     const query = state.query.trim().toLowerCase();
-    if (query === '') return items();
-    return items().filter(({ bead }) =>
+    const base = state.onlyChanged ? items().filter((i) => isChanged(i.store, i.bead)) : items();
+    if (query === '') return base;
+    return base.filter(({ bead }) =>
       [bead.id, bead.title, bead.next ?? '', bead.assignee ?? '', ...bead.labels].some((field) => field.toLowerCase().includes(query)),
     );
   };
 
   const card = (item: Item, showStore: boolean): HTMLElement => {
     const { bead } = item;
-    const waitsOnYou = bead.column !== 'done' && (bead.human || (bead.sessionId !== null && stateOf(state.sessionIndex, bead.sessionId) === 'waiting'));
-    const node = el('button', `bd-card tone-${waitsOnYou ? 'warning' : TONES[bead.column]}`);
+    const changed = isChanged(item.store, bead);
+    const node = el('button', `bd-card tone-${waitsOnYou(bead) ? 'warning' : TONES[bead.column]}${changed ? ' is-changed' : ''}`);
     node.type = 'button';
     node.addEventListener('click', () => showBead(item));
     const meta = el('div', 'bd-meta');
+    if (changed) meta.append(el('span', 'bd-new-dot'));
     meta.append(el('span', 'bd-id', bead.id));
     if (bead.priority !== null) meta.append(el('span', bead.priority <= 1 ? `bd-prio is-p${bead.priority}` : undefined, `P${bead.priority}`));
     if (bead.type !== '') meta.append(el('span', undefined, bead.type));
     if (showStore) meta.append(el('span', 'bd-chip', state.labels.get(item.store.store) ?? item.store.prefix));
     if (bead.human && bead.column !== 'done') meta.append(el('span', 'bd-chip is-decision', state.t.decision));
+    if (bead.blocks.length > 0) meta.append(el('span', 'bd-chip is-blocking', state.t.blocksCount(bead.blocks.length)));
     if (bead.children !== null) meta.append(el('span', `bd-chip${bead.children.done === bead.children.total ? ' is-complete' : ''}`, state.t.children(bead.children.done, bead.children.total)));
     const stale = staleDays(bead.column, bead.updatedAt);
     if (stale !== null) meta.append(el('span', 'bd-chip is-stale', state.t.stale(stale)));
@@ -198,6 +284,7 @@ const mount = (root: Element): void => {
     if (bead.column !== 'done') {
       const session = sessionLine(state.t, state.sessionIndex, bead);
       if (session !== null) node.append(session);
+      if (bead.waitingOn.length > 0) node.append(el('div', 'bd-waits', state.t.waitsOnLine(bead.waitingOn.join(', '))));
       if (bead.next !== null) node.append(el('div', 'bd-next', `${state.t.next}: ${bead.next}`));
     }
     return node;
@@ -242,6 +329,13 @@ const mount = (root: Element): void => {
       });
     }
 
+    const changedCount = items().filter((i) => isChanged(i.store, i.bead)).length;
+    if (changedCount === 0 && state.onlyChanged) state.onlyChanged = false;
+    changedBar.hidden = changedCount === 0;
+    changedText.textContent = t.changedCount(changedCount);
+    changedToggle.textContent = state.onlyChanged ? t.showEverything : t.onlyChanged;
+    updateBadge();
+
     const scroll = { left: board.scrollLeft, top: board.scrollTop, lists: new Map<string, number>() };
     for (const list of board.querySelectorAll<HTMLElement>('[data-column] .bd-cards')) {
       scroll.lists.set(list.closest<HTMLElement>('[data-column]')?.dataset.column ?? '', list.scrollTop);
@@ -280,8 +374,7 @@ const mount = (root: Element): void => {
     const forYou: Item[] = [];
     for (const item of visible()) {
       const { bead } = item;
-      const waits = bead.column !== 'done' && (bead.human || (bead.sessionId !== null && stateOf(state.sessionIndex, bead.sessionId) === 'waiting'));
-      if (state.focus && waits) forYou.push(item);
+      if (state.focus && waitsOnYou(bead)) forYou.push(item);
       else groups.get(bead.column)?.push(item);
     }
     // Each store arrives sorted; across stores the order has to be made again.
@@ -445,6 +538,10 @@ const mount = (root: Element): void => {
       state.stores = stores;
       state.labels = new Map(stores.map((s) => [s.store, labelFor(s)]));
       if (state.selection === null || (state.selection !== ALL && !stores.some((s) => s.store === state.selection))) {
+        const remembered = await storedProject;
+        if (remembered !== null && (remembered === ALL || stores.some((s) => s.store === remembered))) state.selection = remembered;
+      }
+      if (state.selection === null || (state.selection !== ALL && !stores.some((s) => s.store === state.selection))) {
         const current = stores.find((s) => state.directory !== null && s.directories.includes(state.directory));
         state.selection = current?.store ?? ALL;
       }
@@ -486,8 +583,13 @@ const mount = (root: Element): void => {
   setInterval(() => {
     if (document.visibilityState === 'visible') void checkVersions();
   }, VERSION_CHECK_MS);
+  setInterval(() => {
+    if (document.visibilityState === 'visible') touchVisit();
+  }, HEARTBEAT_MS);
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') void checkVersions();
+    if (document.visibilityState !== 'visible') return;
+    touchVisit();
+    void checkVersions();
   });
 
   rerender = () => {

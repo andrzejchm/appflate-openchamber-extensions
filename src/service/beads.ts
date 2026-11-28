@@ -111,6 +111,11 @@ export const parseExport = (jsonl: string, now = Date.now()): Parsed => {
       }
     }
 
+    const blocks =
+      rowStatus === 'closed' ? [] : (dependents.get(id) ?? []).filter((d) => d.type === 'blocks' && d.status !== null && d.status !== 'closed').map((d) => d.id);
+    const updatedAt = str(row.updated_at);
+    const activityAt = [updatedAt, comments[0]?.createdAt ?? null].reduce<string | null>((a, b) => (b !== null && b !== '' && (a === null || b > a) ? b : a), null);
+
     const kids = (dependents.get(id) ?? []).filter((d) => d.type === 'parent-child');
     const children = kids.length === 0 ? null : { done: kids.filter((d) => d.status === 'closed').length, total: kids.length };
 
@@ -128,10 +133,12 @@ export const parseExport = (jsonl: string, now = Date.now()): Parsed => {
       sessionId,
       workers: workers.slice(0, WORKERS_MAX),
       waitingOn,
+      blocks,
       next,
       commentCount: comments.length,
       children,
-      updatedAt: str(row.updated_at),
+      updatedAt,
+      activityAt,
       closedAt,
     };
     board.push(summary);

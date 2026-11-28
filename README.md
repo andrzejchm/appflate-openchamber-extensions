@@ -9,6 +9,10 @@ An [OpenChamber](https://github.com/btriapitsyn/openchamber) extension that show
 - **Focus mode** (on by default) keeps only what needs attention: beads waiting for you (the `human` label, or a session waiting on your answer), blocked beads, and beads ready to start.
 - **Session links.** The **Open session** button opens the session named in the bead's assignee (`opencode:<session id>`). Worker sessions mentioned in comments (`ses_…`) appear as extra links. A dot on each card shows whether that session is working, waiting for you, idle, or gone.
 - **Cards** show the id, priority, type, title, the last `Next:` line from the comments, epic progress (for example `3/5 closed`), and a **No movement N d** chip on in-progress beads nobody has touched for 3 days.
+- **What blocks what.** A card shows which beads it waits on and a **Blocks N** chip when other open beads wait on it. Details list what the bead waits on, what it blocks, its epic and its subtasks.
+- **Changed since your last visit.** Beads with a new comment or status since you last looked get a dot, and a bar above the board lets you show only those. Opening a bead marks it as seen.
+- **Badge.** The rail icon shows how many beads wait for you (OpenChamber clears it when you open the panel).
+- **Remembers the project** you picked last time.
 - **Bead details** show the description, notes, dependencies and comments as rendered Markdown. Bead ids, session ids and links are clickable, and clicking the bead id copies it.
 - **Comments.** You can add a comment to a bead. If **Tell the session** is on, the session holding the bead also gets a message asking it to read the comment.
 - **Search** by id, title, label, assignee or next step.

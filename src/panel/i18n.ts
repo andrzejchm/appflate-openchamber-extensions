@@ -41,8 +41,19 @@ const en = {
   description: 'Description',
   notes: 'Notes',
   next: 'Next',
-  dependsOn: 'Depends on',
-  dependents: 'Needed by',
+  deps: {
+    waitsOn: 'Waits on',
+    blocks: 'Blocks',
+    parent: 'Part of',
+    children: 'Subtasks',
+    related: 'Related',
+  },
+  waitsOnLine: (ids: string) => `Waits on ${ids}`,
+  blocksCount: (n: number) => `Blocks ${n}`,
+  changed: 'Changed',
+  changedCount: (n: number) => `${n} changed since your last visit`,
+  onlyChanged: 'Show only these',
+  showEverything: 'Show all',
   comments: 'Comments',
   noComments: 'No comments',
   closeReason: 'Closed',
@@ -103,8 +114,24 @@ const pl: typeof en = {
   description: 'Opis',
   notes: 'Notatki',
   next: 'Dalej',
-  dependsOn: 'Zależy od',
-  dependents: 'Potrzebne dla',
+  deps: {
+    waitsOn: 'Czeka na',
+    blocks: 'Blokuje',
+    parent: 'Część',
+    children: 'Podzadania',
+    related: 'Powiązane',
+  },
+  waitsOnLine: (ids: string) => `Czeka na ${ids}`,
+  blocksCount: (n: number) => `Blokuje ${n}`,
+  changed: 'Zmienione',
+  changedCount: (n: number) =>
+    n === 1
+      ? '1 bead zmieniony od ostatniej wizyty'
+      : [2, 3, 4].includes(n % 10) && ![12, 13, 14].includes(n % 100)
+        ? `${n} beady zmienione od ostatniej wizyty`
+        : `${n} beadów zmienionych od ostatniej wizyty`,
+  onlyChanged: 'Pokaż tylko te',
+  showEverything: 'Pokaż wszystko',
   comments: 'Komentarze',
   noComments: 'Brak komentarzy',
   closeReason: 'Zamknięte',
