@@ -1,5 +1,5 @@
 import { mountBanner, mountButton, mountSpinner, mountSwitch } from '@openchamber/sdk/ui';
-import type { BeadDetail, BeadSummary, Comment, CommentResponse, Dependency } from '../shared.ts';
+import type { BeadDetail, BeadSummary, Comment, CommentResponse, DelegateResponse, Dependency } from '../shared.ts';
 import { age, el, staleDays, TONES } from './dom.ts';
 import type { Strings } from './i18n.ts';
 import { renderMarkdown, type RenderOptions } from './markdown.ts';
@@ -20,6 +20,7 @@ export type DetailOptions = {
   beadTitle: (id: string) => string | null;
   copy: (text: string) => Promise<void>;
   addComment: (text: string, notify: boolean) => Promise<CommentResponse>;
+  delegate: () => Promise<DelegateResponse>;
 };
 
 const section = (title: string, count?: number): HTMLElement => {
@@ -145,6 +146,47 @@ export const openDetail = (summary: BeadSummary, options: DetailOptions): (() =>
 
   // Kept across redraws, so a board refresh never eats what the user is typing.
   const draft = { text: '', notify: true, status: '', busy: false };
+  const handoff = { busy: false, sessionId: null as string | null, status: '' };
+
+  const delegateBox = (bead: BeadSummary): HTMLElement | null => {
+    if (bead.column !== 'ready' || bead.sessionId !== null || bead.human) return null;
+    const box = el('div', 'bd-status-box');
+    const row = el('div', 'bd-row bd-status-row');
+    if (handoff.sessionId !== null) {
+      const id = handoff.sessionId;
+      row.append(el('span', 'bd-delegate-text', handoff.status));
+      mountButton(row, { label: t.openSession, size: 'sm', onClick: () => open(id) });
+    } else {
+      const text = el('span', 'bd-delegate-text', handoff.status || t.nobodyOnIt);
+      row.title = t.delegateHint;
+      row.append(text);
+      mountButton(row, {
+        label: t.delegate,
+        size: 'sm',
+        disabled: handoff.busy,
+        onClick: () => {
+          if (handoff.busy) return;
+          handoff.busy = true;
+          draw(bead);
+          options
+            .delegate()
+            .then((r) => {
+              handoff.sessionId = r.sessionId;
+              handoff.status = r.already ? t.delegatedAlready : t.delegated;
+            })
+            .catch((e: unknown) => {
+              handoff.status = `${t.delegateFailed}: ${e instanceof Error ? e.message : String(e)}`;
+            })
+            .finally(() => {
+              handoff.busy = false;
+              if (backdrop.isConnected) draw(bead);
+            });
+        },
+      });
+    }
+    box.append(row);
+    return box;
+  };
   const composer = (bead: BeadDetail): HTMLElement => {
     const box = el('div', 'bd-composer');
     const input = el('textarea', 'bd-input');
@@ -230,6 +272,9 @@ export const openDetail = (summary: BeadSummary, options: DetailOptions): (() =>
     for (const label of bead.labels.filter((l) => l !== 'human')) chips.append(el('span', 'bd-chip', label));
     if (chips.childElementCount > 0) head.append(chips);
     body.append(head);
+
+    const handoffBox = delegateBox(bead);
+    if (handoffBox !== null) body.append(handoffBox);
 
     const session = sessionLine(t, index, bead);
     if (session !== null || bead.next !== null || bead.workers.length > 0) {

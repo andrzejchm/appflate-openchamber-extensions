@@ -221,7 +221,7 @@ var columnOf = (status, waiting) => {
   if (status === "open") return waiting ? "waiting" : "ready";
   return "other";
 };
-var byPriority = (a, b) => (a.priority ?? 9) - (b.priority ?? 9) || (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "");
+var byPriority = (a, b) => (a.priority ?? 9) - (b.priority ?? 9) || b.blocks.length - a.blocks.length || (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "");
 var parseExport = (jsonl, now = Date.now()) => {
   const rows = [];
   for (const line of jsonl.split("\n")) {
@@ -335,6 +335,8 @@ var FALLBACK_MS = 6e4;
 var DEBOUNCE_MS = 300;
 var WHERE_TTL_MS = 5 * 6e4;
 var COMMENT_MAX = 16e3;
+var DELEGATE_WINDOW_MS = 10 * 6e4;
+var delegated = /* @__PURE__ */ new Map();
 var BD_CANDIDATES = [process.env.BD_BIN, "bd", "/opt/homebrew/bin/bd", "/usr/local/bin/bd"].filter((v) => !!v);
 var host = createServiceHost({ env: process.env });
 var whereCache = /* @__PURE__ */ new Map();
@@ -539,6 +541,33 @@ var route = async (req, url) => {
         result.notifyError = e instanceof Error ? e.message : String(e);
       }
     }
+    return [200, result];
+  }
+  if (path === "POST /delegate") {
+    const body = await readBody(req);
+    const entry = known(typeof body?.store === "string" ? body.store : "");
+    const { parsed } = await load(entry.store, entry.database);
+    const bead = parsed.details.get(typeof body?.id === "string" ? body.id : "");
+    if (bead === void 0) return [404, { message: "No such bead" }];
+    if (bead.column !== "ready" || bead.sessionId !== null) return [409, { message: "This bead is not ready or is already taken" }];
+    const key = `${entry.store}|${bead.id}`;
+    const earlier = delegated.get(key);
+    if (earlier !== void 0 && Date.now() - earlier.at < DELEGATE_WINDOW_MS) {
+      const already = { sessionId: earlier.sessionId, already: true };
+      return [200, already];
+    }
+    const cwd = dirname(entry.store);
+    const prompt = [
+      `Take bead ${bead.id} ("${bead.title}") from the beads backlog in ${cwd}. The user started this session from the Beads board in OpenChamber.`,
+      "",
+      "Follow the working-beads-backlog skill if this project has it. Otherwise:",
+      `1. Read it with \`bd show ${bead.id}\` and \`bd comments ${bead.id}\`.`,
+      `2. Claim it before any work: \`bd update ${bead.id} --status in_progress --assignee opencode:<your session id>\`. If someone else already holds it, stop and say so.`,
+      "3. Do the work, leave a comment with what you did and a `Next:` line, and close it when it is done."
+    ].join("\n");
+    const started = await host.sessions.start({ prompt, directory: cwd, title: `${bead.id} ${bead.title}`.slice(0, 120) });
+    delegated.set(key, { sessionId: started.sessionId, at: Date.now() });
+    const result = { sessionId: started.sessionId, already: false };
     return [200, result];
   }
   return [404, { message: "Not found" }];

@@ -53,3 +53,6 @@ export type ChangedEvent = { store: string; version: string };
 
 export type CommentRequest = { store: string; id: string; text: string; notify: boolean };
 export type CommentResponse = { added: true; notified: boolean; notifyError: string | null };
+
+export type DelegateRequest = { store: string; id: string };
+export type DelegateResponse = { sessionId: string; already: boolean };

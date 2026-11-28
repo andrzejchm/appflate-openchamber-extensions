@@ -36,7 +36,7 @@ const columnOf = (status: string, waiting: boolean): Column => {
 };
 
 const byPriority = (a: BeadSummary, b: BeadSummary): number =>
-  (a.priority ?? 9) - (b.priority ?? 9) || (b.updatedAt ?? '').localeCompare(a.updatedAt ?? '');
+  (a.priority ?? 9) - (b.priority ?? 9) || b.blocks.length - a.blocks.length || (b.updatedAt ?? '').localeCompare(a.updatedAt ?? '');
 
 export const parseExport = (jsonl: string, now = Date.now()): Parsed => {
   const rows: Raw[] = [];

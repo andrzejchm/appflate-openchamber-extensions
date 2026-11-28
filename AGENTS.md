@@ -8,7 +8,7 @@ Build and maintain this OpenChamber extension with `@openchamber/sdk`. It has tw
 |---|---|
 | `package.json` → `openchamber` | Manifest. A new capability or permission makes every user approve the extension again, so name the change in the commit message. |
 | `src/shared.ts` | Wire types shared by the panel and the service. Change both sides in the same commit. |
-| `src/service/main.ts` | Store discovery, watching, the `bd export` cache, `POST /comment`, `host.sessions.send`. Follow the `bd` rules below. |
+| `src/service/main.ts` | Store discovery, watching, the `bd export` cache, `POST /comment`, `POST /delegate`, `host.sessions.send` and `host.sessions.start`. Follow the `bd` rules below. |
 | `src/service/beads.ts` | Pure parser from `bd export` JSONL to columns and details. MUST stay free of I/O. Cover every change with `test/beads.test.ts`. |
 | `src/panel/main.ts` | Board, project picker, Focus mode, live updates. |
 | `src/panel/detail.ts` | Bead detail sheet and comment composer. |
@@ -24,6 +24,7 @@ Build and maintain this OpenChamber extension with `@openchamber/sdk`. It has tw
 - **MUST commit the built `panel/main.js` and `service/main.js` along with every source change.** OpenChamber installs from git and never compiles, so stale bundles ship stale code.
 - **MUST pass `npm run check`** (typecheck, tests, build) before you commit.
 - **MUST NOT run any `bd` command except `where`, `export` and `comments add`.** The extension is read-only apart from user comments. Add another write only when the owner asks for it.
+- **`POST /delegate` MUST NOT write to `bd`.** It only starts a session; the agent claims the bead. Keep it to ready beads with no session, and keep the 10-minute duplicate guard.
 - **MUST NOT test writes against real stores.** Use a throwaway store in a temp directory instead (see below).
 - **MUST NOT poll `bd`.** One export costs about a second of CPU. To detect changes, watch the content of `.beads/embeddeddolt/<db>/.dolt/noms/manifest`: reads change only its mtime, writes change its content. `.beads/last-touched` stays the same when a comment is added.
 - **MUST keep at most 3 `bd` processes running at once.** The page loads stores 3 at a time because host requests time out after 20 s.

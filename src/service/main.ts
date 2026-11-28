@@ -4,7 +4,7 @@ import { existsSync, readdirSync, readFileSync, watch, type FSWatcher } from 'no
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { dirname, join } from 'node:path';
 import { createServiceHost } from '@openchamber/sdk';
-import type { BoardResponse, CommentRequest, CommentResponse, Store } from '../shared.ts';
+import type { BoardResponse, CommentRequest, CommentResponse, DelegateRequest, DelegateResponse, Store } from '../shared.ts';
 import { parseExport, type Parsed } from './beads.ts';
 
 const PORT = Number(process.env.OPENCHAMBER_SERVICE_PORT);
@@ -13,6 +13,9 @@ const FALLBACK_MS = 60_000;
 const DEBOUNCE_MS = 300;
 const WHERE_TTL_MS = 5 * 60_000;
 const COMMENT_MAX = 16_000;
+// A second click within this window, before the agent has claimed the bead, gets the session already started.
+const DELEGATE_WINDOW_MS = 10 * 60_000;
+const delegated = new Map<string, { sessionId: string; at: number }>();
 const BD_CANDIDATES = [process.env.BD_BIN, 'bd', '/opt/homebrew/bin/bd', '/usr/local/bin/bd'].filter((v): v is string => !!v);
 
 const host = createServiceHost({ env: process.env });
@@ -247,6 +250,35 @@ const route = async (req: IncomingMessage, url: URL): Promise<[number, unknown]>
         result.notifyError = e instanceof Error ? e.message : String(e);
       }
     }
+    return [200, result];
+  }
+
+  // Starts an agent session on a ready bead. The agent claims and writes the bead; the service runs no bd write here.
+  if (path === 'POST /delegate') {
+    const body = (await readBody(req)) as Partial<DelegateRequest> | null;
+    const entry = known(typeof body?.store === 'string' ? body.store : '');
+    const { parsed } = await load(entry.store, entry.database);
+    const bead = parsed.details.get(typeof body?.id === 'string' ? body.id : '');
+    if (bead === undefined) return [404, { message: 'No such bead' }];
+    if (bead.column !== 'ready' || bead.sessionId !== null) return [409, { message: 'This bead is not ready or is already taken' }];
+    const key = `${entry.store}|${bead.id}`;
+    const earlier = delegated.get(key);
+    if (earlier !== undefined && Date.now() - earlier.at < DELEGATE_WINDOW_MS) {
+      const already: DelegateResponse = { sessionId: earlier.sessionId, already: true };
+      return [200, already];
+    }
+    const cwd = dirname(entry.store);
+    const prompt = [
+      `Take bead ${bead.id} ("${bead.title}") from the beads backlog in ${cwd}. The user started this session from the Beads board in OpenChamber.`,
+      '',
+      'Follow the working-beads-backlog skill if this project has it. Otherwise:',
+      `1. Read it with \`bd show ${bead.id}\` and \`bd comments ${bead.id}\`.`,
+      `2. Claim it before any work: \`bd update ${bead.id} --status in_progress --assignee opencode:<your session id>\`. If someone else already holds it, stop and say so.`,
+      '3. Do the work, leave a comment with what you did and a `Next:` line, and close it when it is done.',
+    ].join('\n');
+    const started = await host.sessions.start({ prompt, directory: cwd, title: `${bead.id} ${bead.title}`.slice(0, 120) });
+    delegated.set(key, { sessionId: started.sessionId, at: Date.now() });
+    const result: DelegateResponse = { sessionId: started.sessionId, already: false };
     return [200, result];
   }
 

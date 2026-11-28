@@ -1,6 +1,6 @@
 import { connectHost, HostRequestError, type GuestProject, type GuestSessionRecord, type HostReadyContext } from '@openchamber/sdk';
 import { applyHostReady, mountBanner, mountEmpty, mountSearchField, mountSelect, mountSpinner, mountSwitch, mountTabs } from '@openchamber/sdk/ui';
-import { COLUMNS, type BeadDetail, type CommentResponse, type BeadSummary, type BoardResponse, type ChangedEvent, type Column, type Store } from '../shared.ts';
+import { COLUMNS, type BeadDetail, type CommentResponse, type DelegateResponse, type BeadSummary, type BoardResponse, type ChangedEvent, type Column, type Store } from '../shared.ts';
 import { openDetail, sessionLine } from './detail.ts';
 import { age, el, staleDays, TONES, type Tone } from './dom.ts';
 import { stringsFor, type Strings } from './i18n.ts';
@@ -63,8 +63,18 @@ const isChanged = (store: Store, bead: BeadSummary): boolean => {
   return opened === undefined || opened < bead.activityAt;
 };
 
+const sessionsLoaded = (): boolean => state.sessionUnsubs.size > 0 && state.sessionLists.size >= state.sessionUnsubs.size;
+
+// In progress with its session archived or gone: nobody is working it, so it needs the user's eye.
+const orphaned = (bead: BeadSummary): boolean => {
+  if (bead.column !== 'in_progress' || bead.sessionId === null || !sessionsLoaded()) return false;
+  const s = stateOf(state.sessionIndex, bead.sessionId);
+  return s === 'archived' || s === 'unknown';
+};
+
 const waitsOnYou = (bead: BeadSummary): boolean =>
-  bead.column !== 'done' && (bead.human || (bead.sessionId !== null && stateOf(state.sessionIndex, bead.sessionId) === 'waiting'));
+  bead.column !== 'done' &&
+  (bead.human || (bead.sessionId !== null && stateOf(state.sessionIndex, bead.sessionId) === 'waiting') || orphaned(bead));
 
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
@@ -238,6 +248,7 @@ const mount = (root: Element): void => {
       copy: (text) => host.writeClipboard(text),
       addComment: (text, notify) =>
         call<CommentResponse>('POST', '/comment', { body: { store: item.store.store, id: item.bead.id, text, notify } }),
+      delegate: () => call<DelegateResponse>('POST', '/delegate', { body: { store: item.store.store, id: item.bead.id } }),
       openUrl: (href) => host.openUrl(href),
       beadTitle: (id) => items().find((i) => i.bead.id === id)?.bead.title ?? null,
       openBead: (id) => {
@@ -382,7 +393,9 @@ const mount = (root: Element): void => {
       const order = (x: Item, y: Item): number =>
         x.bead.column === 'done' && y.bead.column === 'done'
           ? (y.bead.closedAt ?? '').localeCompare(x.bead.closedAt ?? '')
-          : (x.bead.priority ?? 9) - (y.bead.priority ?? 9) || (y.bead.updatedAt ?? '').localeCompare(x.bead.updatedAt ?? '');
+          : (x.bead.priority ?? 9) - (y.bead.priority ?? 9) ||
+            y.bead.blocks.length - x.bead.blocks.length ||
+            (y.bead.updatedAt ?? '').localeCompare(x.bead.updatedAt ?? '');
       forYou.sort(order);
       for (const list of groups.values()) list.sort(order);
     }

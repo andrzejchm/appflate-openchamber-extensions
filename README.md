@@ -9,11 +9,13 @@ An [OpenChamber](https://github.com/btriapitsyn/openchamber) extension that show
 - **Focus mode** (on by default) keeps only what needs attention: beads waiting for you (the `human` label, or a session waiting on your answer), blocked beads, and beads ready to start.
 - **Session links.** The **Open session** button opens the session named in the bead's assignee (`opencode:<session id>`). Worker sessions mentioned in comments (`ses_…`) appear as extra links. A dot on each card shows whether that session is working, waiting for you, idle, or gone.
 - **Cards** show the id, priority, type, title, the last `Next:` line from the comments, epic progress (for example `3/5 closed`), and a **No movement N d** chip on in-progress beads nobody has touched for 3 days.
-- **What blocks what.** A card shows which beads it waits on and a **Blocks N** chip when other open beads wait on it. Details list what the bead waits on, what it blocks, its epic and its subtasks.
+- **What blocks what.** A card shows which beads it waits on and a **Blocks N** chip when other open beads wait on it. Among beads of the same priority, the ones blocking others come first. Details list what the bead waits on, what it blocks, its epic and its subtasks.
 - **Changed since your last visit.** Beads with a new comment or status since you last looked get a dot, and a bar above the board lets you show only those. Opening a bead marks it as seen.
 - **Badge.** The rail icon shows how many beads wait for you (OpenChamber clears it when you open the panel).
 - **Remembers the project** you picked last time.
 - **Bead details** show the description, notes, dependencies and comments as rendered Markdown. Bead ids, session ids and links are clickable, and clicking the bead id copies it.
+- **Hand to an agent.** A ready bead nobody holds has a **Hand to an agent** button in its details. It starts a new session in that project, asking it to claim and work the bead. A second click within 10 minutes opens the same session instead of starting another.
+- **Abandoned work.** An in-progress bead whose session is archived or gone moves to **Waiting for you**.
 - **Comments.** You can add a comment to a bead. If **Tell the session** is on, the session holding the bead also gets a message asking it to read the comment.
 - **Search** by id, title, label, assignee or next step.
 - **Works on the phone,** in Polish and English (it follows OpenChamber's language).
@@ -38,13 +40,13 @@ Then approve the permissions it asks for:
 
 - **sessions:** reads your session list and live status, and opens sessions.
 - **local service, may run `bd`:** a small Node process that reads the stores.
-- **session control:** sends the comment notice to a session. It is used only when you add a comment with **Tell the session** on.
+- **session control:** sends the comment notice to a session, and starts a session when you click **Hand to an agent**. Nothing else uses it.
 
 The board opens from **Pages → Beads**, or from its icon on the side rail. Because it was installed from git, OpenChamber offers an update whenever a new version is pushed here.
 
 ## What it writes
 
-Nothing, unless you add a comment. To read, the service runs only `bd where` and `bd export`. Adding a comment runs `bd comments add` on that one bead.
+Nothing, unless you add a comment. To read, the service runs only `bd where` and `bd export`. Adding a comment runs `bd comments add` on that one bead. **Hand to an agent** writes nothing itself: the session it starts claims the bead.
 
 ## How it stays fresh without polling
 

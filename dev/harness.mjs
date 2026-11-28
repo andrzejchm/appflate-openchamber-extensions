@@ -104,8 +104,10 @@ createServer(async (req, res) => {
     const call = JSON.parse(await body(req));
     if (call.method === 'panels.emit') events.push(call.input);
     if (call.method === 'sessions.send') console.log(`sessions.send ${call.input.sessionId}\n${call.input.prompt}`);
+    if (call.method === 'sessions.start') console.log(`sessions.start ${call.input.directory} "${call.input.title}"\n${call.input.prompt}`);
+    const result = call.method === 'sessions.start' ? { sessionId: 'ses_harnessStarted0001', directory: call.input.directory } : { delivered: true };
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ ok: true, result: { delivered: true } }));
+    res.end(JSON.stringify({ ok: true, result }));
     return;
   }
   if (url.pathname === '/events') {

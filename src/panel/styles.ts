@@ -85,6 +85,7 @@ html, body { margin: 0; height: 100%; background: var(--oc-bg); color: var(--oc-
 .bd-chip.is-blocking { color: var(--oc-error-text); border-color: color-mix(in srgb, var(--oc-error) 45%, transparent); }
 .bd-new-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--oc-primary); flex: none; }
 .bd-card.is-changed { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--oc-primary) 55%, transparent); }
+.bd-delegate-text { flex: 1; min-width: 0; font-size: 12px; color: var(--oc-muted); }
 .bd-waits { font-size: 12px; color: var(--oc-muted); }
 .bd-changed { display: flex; align-items: center; gap: 8px; padding: 4px 12px; font-size: 12px; color: var(--oc-muted); }
 .bd-changed[hidden] { display: none; }
