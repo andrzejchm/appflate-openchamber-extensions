@@ -9,6 +9,7 @@ Read the matching file before you change anything under that path.
 | When touching | Read |
 |---|---|
 | `packages/beads/**` | [packages/beads/AGENTS.md](packages/beads/AGENTS.md) |
+| `packages/slack-watch/**` | [packages/slack-watch/AGENTS.md](packages/slack-watch/AGENTS.md) |
 | Root `package.json`, `README.md`, this file | The rules below |
 
 ## Rules

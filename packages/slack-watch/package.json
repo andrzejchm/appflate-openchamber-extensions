@@ -1,0 +1,95 @@
+{
+  "name": "openchamber-slack-watch",
+  "version": "0.1.0",
+  "description": "OpenChamber wait that wakes an agent session when new Slack messages arrive",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test --experimental-strip-types test/*.test.ts",
+    "guest-check": "openchamber-guest-check .",
+    "check": "npm run typecheck && npm run build && npm test && npm run guest-check"
+  },
+  "openchamber": {
+    "apiVersion": 1,
+    "engines": {
+      "openchamber": ">=2.8.0"
+    },
+    "id": "slack-watch",
+    "name": "Slack watch",
+    "icon": "slack",
+    "contributes": {
+      "background": {
+        "entry": "background/index.html"
+      },
+      "service": {
+        "entry": "service/main.js",
+        "runtime": "host"
+      },
+      "integration": {
+        "name": "Slack",
+        "description": "Lets agents wait for new Slack messages. Paste the Slack user token into the Slack user token setting below; the Connect token field is not used.",
+        "token": {
+          "apiOrigin": "https://slack.com",
+          "scheme": "bearer"
+        },
+        "settings": [
+          {
+            "id": "slack-token",
+            "label": "Slack user token (xoxp-…)",
+            "secret": true
+          }
+        ]
+      },
+      "waits": [
+        {
+          "id": "new-messages",
+          "title": "New Slack messages",
+          "description": "Wakes this session when new Slack messages arrive for the user (channels, DMs, group DMs). The wake lists every new message and the path of a JSON file with the full texts.",
+          "interval": 30000,
+          "params": {
+            "minIntervalMinutes": {
+              "type": "number",
+              "description": "Fewest minutes between two Slack checks. Default 2, minimum 0.5. Raise it to ask Slack less often."
+            },
+            "from": {
+              "type": "string",
+              "description": "Start of the active window as HH:mm (24 hour clock), for example 08:30. Give together with to. Outside the window nothing is checked and messages wait until it opens."
+            },
+            "to": {
+              "type": "string",
+              "description": "End of the active window as HH:mm, for example 16:30. Give together with from. A to earlier than from means a window that runs past midnight."
+            },
+            "days": {
+              "type": "string",
+              "description": "Active ISO weekdays, 1 is Monday and 7 is Sunday: a range like 1-5 or a list like 1,3,5. Default every day."
+            },
+            "timezone": {
+              "type": "string",
+              "description": "IANA timezone for from, to and days, for example Europe/Warsaw. Default is the timezone of the machine OpenChamber runs on."
+            },
+            "ignoreOwn": {
+              "type": "boolean",
+              "description": "Skip messages the token's owner wrote. Default true."
+            },
+            "ignoreBots": {
+              "type": "boolean",
+              "description": "Skip messages from bots, apps and webhooks. Default true."
+            },
+            "channels": {
+              "type": "string",
+              "description": "Comma separated channel names or ids to watch, for example dev,C0123ABCD. Empty means every conversation the user is in, DMs and group DMs included."
+            }
+          }
+        }
+      ]
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/andrzejchm/appflate-openchamber-extensions",
+    "directory": "packages/slack-watch"
+  }
+}

@@ -7,6 +7,7 @@ Extensions for [OpenChamber](https://github.com/openchamber/openchamber), built 
 | Package | What it does | Needs |
 |---|---|---|
 | [`packages/beads`](packages/beads) | Board of [beads](https://github.com/gastownhall/beads) (`bd`) issues across your projects, with links to the sessions that hold them | OpenChamber 2.8.0+, `bd` on the `PATH` |
+| [`packages/slack-watch`](packages/slack-watch) | A wait that sleeps an agent session until new Slack messages arrive, then wakes it with the list | OpenChamber 2.8.0+, a Slack user token with read scopes |
 
 ## Install
 
@@ -17,8 +18,9 @@ OpenChamber installs a package from a folder, a zip or a git repository, and it 
 
 ```bash
 git clone https://github.com/andrzejchm/appflate-openchamber-extensions.git
-# Settings → Extensions → Add, then enter:
+# Settings → Extensions → Add, then enter one of:
 #   <clone>/packages/beads
+#   <clone>/packages/slack-watch
 ```
 
 A folder install runs from your clone. To update, run `git pull`; the committed bundles are what OpenChamber runs. Because a path install is not a git install, OpenChamber shows no update prompt for it.
