@@ -8,6 +8,14 @@ export type Config = {
   channels: string[];
 };
 
+export type ThreadRef = {
+  channelId: string;
+  threadTs: string;
+  origin: string | null;
+};
+
+export type ThreadConfig = Config & { thread: ThreadRef; includeParent: boolean };
+
 export type WaitArgs = Record<string, string | number | boolean>;
 
 export type WaitState = {
@@ -59,4 +67,5 @@ export type Message = {
   author: string;
   permalink: string;
   text: string;
+  parent?: true;
 };

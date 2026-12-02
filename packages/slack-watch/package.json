@@ -1,7 +1,7 @@
 {
   "name": "openchamber-slack-watch",
-  "version": "0.1.0",
-  "description": "OpenChamber wait that wakes an agent session when new Slack messages arrive",
+  "version": "0.2.0",
+  "description": "OpenChamber waits that wake an agent session on new Slack messages or on new replies in a thread",
   "private": true,
   "license": "MIT",
   "type": "module",
@@ -52,7 +52,7 @@
           "params": {
             "minIntervalMinutes": {
               "type": "number",
-              "description": "Fewest minutes between two Slack checks. Default 2, minimum 0.5. Raise it to ask Slack less often."
+              "description": "At most one wake per this many minutes, also when you start a new wait right after a wake. Also the fewest minutes between Slack checks. Default 2, minimum 0.5."
             },
             "from": {
               "type": "string",
@@ -81,6 +81,47 @@
             "channels": {
               "type": "string",
               "description": "Comma separated channel names or ids to watch, for example dev,C0123ABCD. Empty means every conversation the user is in, DMs and group DMs included."
+            }
+          }
+        },
+        {
+          "id": "thread",
+          "title": "Slack thread replies",
+          "description": "Wakes this session when a given Slack thread gets new replies. The wake lists every new reply and the path of a JSON file with the full texts.",
+          "interval": 30000,
+          "params": {
+            "thread": {
+              "type": "string",
+              "required": true,
+              "description": "Thread to watch: a Slack message permalink of any message in it (https://<team>.slack.com/archives/C0123ABCD/p1796253686367809), or <channelId>:<thread_ts> like C0123ABCD:1796253686.367809."
+            },
+            "minIntervalMinutes": {
+              "type": "number",
+              "description": "At most one wake per this many minutes, also after you start a new wait right after a wake. Default 2, minimum 0.5."
+            },
+            "from": {
+              "type": "string",
+              "description": "Start of the active window as HH:mm (24 hour clock), for example 08:30. Give together with to. Outside the window nothing is checked and replies wait until it opens."
+            },
+            "to": {
+              "type": "string",
+              "description": "End of the active window as HH:mm, for example 16:30. Give together with from. A to earlier than from means a window that runs past midnight."
+            },
+            "timezone": {
+              "type": "string",
+              "description": "IANA timezone for from and to, for example Europe/Warsaw. Default is the timezone of the machine OpenChamber runs on."
+            },
+            "ignoreOwn": {
+              "type": "boolean",
+              "description": "Skip replies the token's owner wrote. Default true."
+            },
+            "ignoreBots": {
+              "type": "boolean",
+              "description": "Skip replies from bots, apps and webhooks. Default true."
+            },
+            "includeParent": {
+              "type": "boolean",
+              "description": "Also list the thread's root message first, as context, when the wake delivers new replies. Default false."
             }
           }
         }

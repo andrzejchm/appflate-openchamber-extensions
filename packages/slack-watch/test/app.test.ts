@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { createApp } from '../src/service/app.ts';
 import { createStore, DELIVERIES_KEPT } from '../src/service/store.ts';
-import { deps, fakeSlack, match, nowSeconds } from './helpers.ts';
+import { deps, fakeSlack, match, nowSeconds, reply, rootMatch, ROOT_TS, THREAD } from './helpers.ts';
 
 const start = (over: Record<string, unknown> = {}): string => JSON.stringify({ v: 1, requestId: 'r1', wait: { id: 'w1', type: 'new-messages', args: {}, session: { id: 'ses_1', directory: '/x' }, ...over } });
 const checkBody = (waits: unknown[]): string => JSON.stringify({ v: 1, requestId: 'r2', waits });
@@ -53,6 +53,63 @@ test('check answers per wait: gated, fired, and a failed Slack call is a 502 or 
   const [failStatus, failBody] = await createApp(deps(failing)).handle('POST', '/waits/check', checkBody([{ id: 'w', type: 'new-messages', args: {}, state }]));
   assert.equal(failStatus, 502);
   assert.match((failBody as { message: string }).message, /invalid_auth/);
+});
+
+const threadStart = (args: Record<string, unknown>): string => JSON.stringify({ v: 1, requestId: 'r1', wait: { id: 'w2', type: 'thread', args, session: { id: 'ses_1', directory: '/x' } } });
+
+test('start takes a thread wait and refuses a bad thread or window', async () => {
+  const app = createApp(deps(fakeSlack([], undefined, { root: rootMatch() })));
+  const [status, body] = await app.handle('POST', '/waits/start', threadStart({ thread: THREAD }));
+  assert.equal(status, 200);
+  assert.equal((body as { ok: boolean }).ok, true);
+  assert.equal((body as { label: string }).label, `Thread C1 ${ROOT_TS}`);
+  const [, bad] = await app.handle('POST', '/waits/start', threadStart({ thread: 'nonsense' }));
+  assert.equal((bad as { ok: boolean }).ok, false);
+  assert.match((bad as { error: string }).error, /thread must be a Slack message permalink/);
+  const [, missing] = await app.handle('POST', '/waits/start', threadStart({}));
+  assert.equal((missing as { ok: boolean }).ok, false);
+  const [, window] = await app.handle('POST', '/waits/start', threadStart({ thread: THREAD, to: '10:00' }));
+  assert.equal((window as { ok: boolean }).ok, false);
+});
+
+test('check answers thread waits: gated, fired, and a failed Slack call is a 502', async () => {
+  const slack = fakeSlack([], undefined, { root: rootMatch(), pages: [[reply(10)]] });
+  const app = createApp(deps(slack));
+  const state = { v: 1, lastPolledAt: 0, cursor: nowSeconds - 60, since: 0, seen: [] };
+  const thread = (id: string, args: Record<string, unknown>) => ({ id, type: 'thread', args: { thread: THREAD, ...args }, state });
+  const [status, body] = await app.handle('POST', '/waits/check', checkBody([
+    thread('gated', { from: '12:00', to: '13:00', timezone: 'UTC' }),
+    thread('fires', {}),
+  ]));
+  assert.equal(status, 200);
+  const results = (body as { results: Array<{ id: string; fired: boolean; summary?: string }> }).results;
+  assert.deepEqual(results.map((r) => [r.id, r.fired]), [['gated', false], ['fires', true]]);
+  assert.match(results[1]?.summary ?? '', /^1 new reply in the Slack thread/);
+  assert.ok((results[1]?.summary?.length ?? 0) <= 2000);
+
+  const failing = fakeSlack([], undefined, { failWith: 'invalid_auth' });
+  const [failStatus, failBody] = await createApp(deps(failing)).handle('POST', '/waits/check', checkBody([thread('w', {})]));
+  assert.equal(failStatus, 502);
+  assert.match((failBody as { message: string }).message, /invalid_auth/);
+});
+
+test('thread checkpoints older than a month are forgotten when another is saved, channel ones stay', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'slack-watch-test-'));
+  try {
+    const store = createStore(dir);
+    const day = 86_400_000;
+    store.writeCheckpoint('T1:U1', { cursor: 1, seen: [], updatedAt: 1 });
+    store.writeCheckpoint('thread:T1:U1:C1:1.0', { cursor: 1, seen: [], updatedAt: 2 });
+    store.writeCheckpoint('thread:T1:U1:C1:2.0', { cursor: 1, seen: [], updatedAt: 10 * day });
+    assert.notEqual(store.readCheckpoint('thread:T1:U1:C1:1.0'), null, 'still inside a month');
+    store.writeCheckpoint('thread:T1:U1:C1:3.0', { cursor: 1, seen: [], updatedAt: 40 * day });
+    assert.equal(store.readCheckpoint('thread:T1:U1:C1:1.0'), null);
+    assert.notEqual(store.readCheckpoint('thread:T1:U1:C1:2.0'), null);
+    assert.notEqual(store.readCheckpoint('thread:T1:U1:C1:3.0'), null);
+    assert.notEqual(store.readCheckpoint('T1:U1'), null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('the store keeps checkpoints per workspace and only the last deliveries', () => {

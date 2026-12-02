@@ -2,7 +2,7 @@
 
 An [OpenChamber](https://github.com/openchamber/openchamber) extension that lets an agent session sleep until new Slack messages arrive. While it sleeps, no model tokens are used. When messages show up, the session wakes once with the list of all of them, so the agent can act on them.
 
-It offers one wait, `slack-watch/new-messages`. It reads Slack with a user token and never writes to Slack.
+It offers two waits: `slack-watch/new-messages` (new messages in the conversations you are in) and `slack-watch/thread` (new replies in one thread). It reads Slack with a user token and never writes to Slack.
 
 ## What a wake looks like
 
@@ -29,7 +29,7 @@ OpenChamber cannot install one package from this monorepo's git URL (see the [ro
 ## Set the token
 
 1. Create a Slack app at <https://api.slack.com/apps> for your workspace.
-2. Under **OAuth & Permissions → User Token Scopes**, add: `search:read`, `channels:read`, `groups:read`, `im:read`, `mpim:read`, `users:read`. These are all read-only.
+2. Under **OAuth & Permissions → User Token Scopes**, add: `search:read`, `channels:read`, `groups:read`, `im:read`, `mpim:read`, `users:read`. These are all read-only. For the `thread` wait also add `channels:history`, `groups:history`, `im:history` and `mpim:history` (read-only too). Without them the `thread` wait still works through search, with the limits under [Watch one thread](#watch-one-thread).
 3. Install the app to the workspace and copy the **User OAuth Token** (it starts with `xoxp-`).
 4. Paste it into the **Slack user token** field of the Slack watch card in OpenChamber's Settings. The field is secret: it never reaches a page, and only the extension's service reads it. Ignore the separate "Connect" token box on that card; the extension does not use it.
 
@@ -47,7 +47,7 @@ A wake ends the wait. The agent starts a new one after it has handled the messag
 
 | Param | Type | Default | Meaning |
 |---|---|---|---|
-| `minIntervalMinutes` | number | 2 | Fewest minutes between two Slack calls for this wait. Between 0.5 and 1440. |
+| `minIntervalMinutes` | number | 2 | At most one wake per this many minutes, and the fewest minutes between two Slack calls for this wait. It holds when the agent re-arms right after a wake: the new wait counts from the last delivery. Between 0.5 and 1440. |
 | `from`, `to` | string | all day | Active window as `HH:mm`. Give both. `to` earlier than `from` runs past midnight. Outside the window nothing is checked; the messages wait for the window to open. |
 | `days` | string | every day | ISO weekdays (1 Monday to 7 Sunday): `1-5` or `1,3,5`. For a window past midnight, the day is the one the window opened on. |
 | `timezone` | string | system timezone | IANA name for `from`, `to` and `days`. |
@@ -56,6 +56,30 @@ A wake ends the wait. The agent starts a new one after it has handled the messag
 | `channels` | string | every conversation you are in | Comma separated channel names or ids. A DM matches the other person's name or its id. |
 
 There is no `lookbackMinutes` param. OpenChamber allows at most 8 params per wait, and this was the least useful one: a wait with no saved checkpoint simply starts from now, so old backlog is never delivered.
+
+## Watch one thread
+
+`slack-watch/thread` wakes the session when a given thread gets new replies:
+
+```json
+{ "action": "wait.start", "parameters": { "source": "slack-watch/thread", "args": { "thread": "https://acme.slack.com/archives/C0123ABCD/p1796253686367809?thread_ts=1796224745.009029", "minIntervalMinutes": 5, "ignoreBots": false } } }
+```
+
+| Param | Type | Default | Meaning |
+|---|---|---|---|
+| `thread` | string | required | A Slack message permalink of any message in the thread, or `<channelId>:<thread_ts>`. The root is the permalink's `thread_ts` when present, otherwise the message in the path (`p1796253686367809` is ts `1796253686.367809`). A start with anything else is refused. |
+| `minIntervalMinutes` | number | 2 | Same as the channel wait: at most one wake per N minutes, also across a re-arm. |
+| `from`, `to` | string | all day | Same active window as the channel wait. |
+| `timezone` | string | system timezone | IANA name for `from` and `to`. |
+| `ignoreOwn` | boolean | true | Skip replies the token's owner wrote. |
+| `ignoreBots` | boolean | true | Skip replies from bots, apps and webhooks. |
+| `includeParent` | boolean | false | List the thread's root message first, as context, in the wake that delivers new replies. It never wakes the session alone, and the next wait delivers it again. |
+
+There is no `days` param here: a wait takes at most 8 params, and a thread is watched for hours or days, not by weekday.
+
+The wake has the same shape as the channel wait: one header line (`2 new replies in the Slack thread 1796224745.009029 in #alerts.`), one line per reply, and the path of the JSON file (it adds `thread: { channelId, threadTs }`). A thread wait starts from its own checkpoint (saved per thread, never the channel one), so replies that came in between two waits are delivered and the gap since the last wake holds. Thread checkpoints are forgotten a month after their last delivery.
+
+The service reads the replies with `conversations.replies`, which needs `channels:history`, `groups:history`, `im:history` and `mpim:history` (read-only). If the token lacks one (`missing_scope`), the service remembers it and falls back to `search.messages` limited to the thread's channel, keeping results whose permalink carries the thread. The fallback has the channel wait's search limits (late indexing, day-granular `after:`), cannot list the root (`includeParent` is skipped), and is untested for DMs and group DMs (the `in:` filter is built for channels), so give the token the history scopes if you can.
 
 ## Which messages count
 

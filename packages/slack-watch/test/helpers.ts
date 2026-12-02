@@ -1,5 +1,5 @@
 import type { Deps } from '../src/service/watch.ts';
-import type { Slack } from '../src/service/slack.ts';
+import { SlackError, type Slack } from '../src/service/slack.ts';
 import type { Store } from '../src/service/store.ts';
 import type { Checkpoint, Conversation, Found, SlackUser } from '../src/service/types.ts';
 
@@ -32,17 +32,37 @@ export const match = (secondsAgo: number, over: Partial<Found> = {}): Found => (
   ...over,
 });
 
-export type FakeSlack = Slack & { calls: string[]; pages: Found[][] };
+export const ROOT_TS = ts(86_400);
+export const THREAD = `C1:${ROOT_TS}`;
+export const rootMatch = (over: Partial<Found> = {}): Found => match(86_400, { permalink: `https://acme.slack.com/archives/C1/p1?thread_ts=${ROOT_TS}&cid=C1`, text: 'the root', ...over });
+export const reply = (secondsAgo: number, over: Partial<Found> = {}): Found => match(secondsAgo, { permalink: `https://acme.slack.com/archives/C1/p${Math.round(secondsAgo)}?thread_ts=${ROOT_TS}&cid=C1`, text: `reply ${secondsAgo}`, ...over });
 
-export const fakeSlack = (pages: Found[][], members: Conversation[] = conversations): FakeSlack => {
+export type ThreadFake = { pages?: Found[][]; root?: Found; failWith?: string };
+export type FakeSlack = Slack & { calls: string[]; pages: Found[][]; thread: ThreadFake; blocked: boolean };
+
+export const fakeSlack = (pages: Found[][], members: Conversation[] = conversations, thread: ThreadFake = {}): FakeSlack => {
   const calls: string[] = [];
   const slack = {
     calls,
     pages,
-    authTest: async () => { calls.push('auth'); return { userId: 'U1', teamId: 'T1', team: 'Acme' }; },
+    thread,
+    blocked: false,
+    authTest: async () => { calls.push('auth'); return { userId: 'U1', teamId: 'T1', team: 'Acme', url: 'https://acme.slack.com' }; },
     memberConversations: async () => { calls.push('members'); return new Map(members.map((c) => [c.id, c])); },
     user: async (id: string) => people[id] ?? { id, name: id, bot: false },
-    searchPage: async (_day: string, page: number) => { calls.push(`search:${page}`); return { matches: pages[page - 1] ?? [], pages: pages.length || 1 }; },
+    searchPage: async (_day: string, page: number, inChannel?: string) => { calls.push(`search:${page}${inChannel === undefined ? '' : `:${inChannel}`}`); return { matches: pages[page - 1] ?? [], pages: pages.length || 1 }; },
+    repliesPage: async (_ref: unknown, options: { oldest?: number; limit: number; cursor?: string }) => {
+      calls.push(`replies:${options.limit}${options.oldest === undefined ? '' : ':oldest'}${options.cursor ? `:${options.cursor}` : ''}`);
+      if (thread.failWith !== undefined) {
+        if (thread.failWith === 'missing_scope') slack.blocked = true;
+        throw new SlackError(thread.failWith, `Slack conversations.replies failed: ${thread.failWith}`);
+      }
+      if (options.limit === 1) return { messages: thread.root === undefined ? [] : [thread.root], next: '' };
+      const index = Number(options.cursor || 0);
+      const list = thread.pages ?? [];
+      return { messages: [...(index === 0 && thread.root !== undefined ? [thread.root] : []), ...(list[index] ?? [])], next: index + 1 < list.length ? String(index + 1) : '' };
+    },
+    repliesBlocked: () => slack.blocked,
   };
   return slack as unknown as FakeSlack;
 };

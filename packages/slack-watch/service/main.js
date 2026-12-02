@@ -264,6 +264,35 @@ var QUOTA_PROVIDER_IDLE_MS = 10 * 6e4;
 var SURFACE_CONTROLLERS = ["none", "agent", "user"];
 var CONTROLLERS = new Set(SURFACE_CONTROLLERS);
 
+// src/service/thread.ts
+var SHORT = /^([CGD][A-Z0-9]+):(\d+\.\d+)$/;
+var ARCHIVE_PATH = /^\/archives\/([A-Z0-9]+)\/p(\d{7,})\/?$/;
+var TS = /^\d+\.\d+$/;
+var permalinkTs = (digits) => `${digits.slice(0, -6)}.${digits.slice(-6)}`;
+var parseThreadRef = (value) => {
+  if (typeof value !== "string") return null;
+  const text2 = value.trim().replace(/^<(.*)>$/, "$1").replace(/\|.*$/, "");
+  const short = SHORT.exec(text2);
+  if (short !== null) return { channelId: short[1] ?? "", threadTs: short[2] ?? "", origin: null };
+  let url;
+  try {
+    url = new URL(text2);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:" || !url.hostname.endsWith(".slack.com")) return null;
+  const path = ARCHIVE_PATH.exec(url.pathname);
+  if (path === null) return null;
+  const rootParam = url.searchParams.get("thread_ts");
+  if (rootParam !== null && !TS.test(rootParam)) return null;
+  return { channelId: path[1] ?? "", threadTs: rootParam ?? permalinkTs(path[2] ?? ""), origin: url.origin };
+};
+var permalinkThreadTs = (permalink) => {
+  const match = /[?&]thread_ts=(\d+\.\d+)/.exec(permalink);
+  return match === null ? null : match[1] ?? null;
+};
+var replyPermalink = (origin, ref, ts) => `${origin}/archives/${ref.channelId}/p${ts.replace(".", "")}?thread_ts=${ref.threadTs}&cid=${ref.channelId}`;
+
 // src/service/slack.ts
 var API = "https://slack.com/api/";
 var CONVERSATIONS_TTL_MS = 36e5;
@@ -335,6 +364,7 @@ var mpimLabel = (name) => name.replace(/^mpdm-/, "").replace(/-\d+$/, "").split(
 var createSlack = ({ token, fetch: fetch2, now = Date.now }) => {
   let blockedUntil = 0;
   let identity = null;
+  let historyBlocked = false;
   let conversations = null;
   const users = /* @__PURE__ */ new Map();
   const call = async (method, params, signal) => {
@@ -373,7 +403,7 @@ var createSlack = ({ token, fetch: fetch2, now = Date.now }) => {
     const userId = str(body.user_id);
     const teamId = str(body.team_id);
     if (userId === null || teamId === null) throw new SlackError("bad_response", "Slack auth.test did not name the user");
-    identity = { userId, teamId, team: str(body.team) ?? teamId };
+    identity = { userId, teamId, team: str(body.team) ?? teamId, url: (str(body.url) ?? "").replace(/\/+$/, "") };
     return identity;
   };
   const memberConversations = async (signal) => {
@@ -405,8 +435,9 @@ var createSlack = ({ token, fetch: fetch2, now = Date.now }) => {
     users.set(id, { at: now(), user: found });
     return found;
   };
-  const searchPage = async (afterDay, page, signal) => {
-    const body = await call("search.messages", { query: `after:${afterDay}`, sort: "timestamp", sort_dir: "desc", count: SEARCH_PAGE_SIZE, page }, signal);
+  const searchPage = async (afterDay, page, inChannel, signal) => {
+    const query = `${inChannel === void 0 ? "" : `in:<#${inChannel}> `}after:${afterDay}`;
+    const body = await call("search.messages", { query, sort: "timestamp", sort_dir: "desc", count: SEARCH_PAGE_SIZE, page }, signal);
     const messages = record(body.messages);
     const matches = (Array.isArray(messages.matches) ? messages.matches : []).flatMap((raw) => {
       const found = mapMatch(raw);
@@ -414,7 +445,29 @@ var createSlack = ({ token, fetch: fetch2, now = Date.now }) => {
     });
     return { matches, pages: Number(record(messages.paging).pages) || 1 };
   };
-  return { authTest, memberConversations, user, searchPage };
+  const repliesPage = async (ref, options, signal) => {
+    const base = ref.origin ?? (await authTest(signal)).url;
+    let body;
+    try {
+      body = await call("conversations.replies", {
+        channel: ref.channelId,
+        ts: ref.threadTs,
+        limit: options.limit,
+        ...options.oldest === void 0 ? {} : { oldest: options.oldest.toFixed(6) },
+        ...options.cursor === void 0 || options.cursor === "" ? {} : { cursor: options.cursor }
+      }, signal);
+    } catch (e) {
+      if (e instanceof SlackError && e.code === "missing_scope") historyBlocked = true;
+      throw e;
+    }
+    const messages = (Array.isArray(body.messages) ? body.messages : []).flatMap((raw) => {
+      const ts = str(record(raw).ts);
+      const found = ts === null ? null : mapMatch({ ...record(raw), channel: { id: ref.channelId }, permalink: replyPermalink(base, ref, ts) });
+      return found === null ? [] : [found];
+    });
+    return { messages, next: str(record(body.response_metadata).next_cursor) ?? "" };
+  };
+  return { authTest, memberConversations, user, searchPage, repliesPage, repliesBlocked: () => historyBlocked };
 };
 
 // src/service/dedupe.ts
@@ -519,6 +572,15 @@ var parseConfig = (args, fallbackTimezone) => {
     }
   };
 };
+var parseThreadConfig = (args, fallbackTimezone) => {
+  const parsed = parseConfig(args, fallbackTimezone);
+  if (!parsed.ok) return parsed;
+  const thread = parseThreadRef(args.thread);
+  if (thread === null) {
+    return { ok: false, error: "thread must be a Slack message permalink (https://<team>.slack.com/archives/C0123ABCD/p1796253686367809) or <channelId>:<thread_ts> such as C0123ABCD:1796253686.367809." };
+  }
+  return { ok: true, config: { ...parsed.config, thread, includeParent: typeof args.includeParent === "boolean" ? args.includeParent : false } };
+};
 
 // src/service/schedule.ts
 var WEEKDAYS = { Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6, Sun: 7 };
@@ -565,9 +627,16 @@ var header = (messages, capped) => {
   const limit = capped ? " The search limit was reached, so the oldest new messages may be missing." : "";
   return `${plural(messages.length, "new Slack message")} in ${plural(counts.size, "conversation")} (${where}).${limit}`;
 };
-var messageLine = (message) => `- ${oneLine(message.conversation, 60)} | ${oneLine(message.author, 40)} | ${message.permalink} | ${oneLine(message.text, LINE_TEXT_MAX) || "(no text)"}`;
-var buildSummary = (messages, filePath, capped) => {
-  const head = [header(messages, capped), `Full list as JSON (ts, conversation, author, permalink, full text): ${filePath}`];
+var threadHeader = (messages, threadTs, capped) => {
+  const replies = messages.filter((message) => message.parent !== true);
+  const where = messages[0]?.conversation ?? "a conversation";
+  const limit = capped ? " The reply limit was reached, so the oldest new replies may be missing." : "";
+  const root = messages.some((message) => message.parent === true) ? " The thread root is listed first." : "";
+  return `${replies.length} new ${replies.length === 1 ? "reply" : "replies"} in the Slack thread ${threadTs} in ${where}.${root}${limit}`;
+};
+var messageLine = (message) => `- ${oneLine(message.conversation, 60)} | ${oneLine(message.author, 40)} | ${message.permalink} | ${oneLine(`${message.parent === true ? "[thread root] " : ""}${message.text}`, LINE_TEXT_MAX) || "(no text)"}`;
+var buildSummary = (messages, filePath, capped, headline = header(messages, capped)) => {
+  const head = [headline, `Full list as JSON (ts, conversation, author, permalink, full text): ${filePath}`];
   let used = head.join("\n").length;
   const lines = [];
   for (const [index, message] of messages.entries()) {
@@ -593,29 +662,43 @@ var readState = (raw) => {
   if (typeof state.lastPolledAt !== "number" || typeof state.cursor !== "number" || typeof state.since !== "number" || !Array.isArray(state.seen)) return null;
   return { v: 1, lastPolledAt: state.lastPolledAt, cursor: state.cursor, since: state.since, seen: state.seen.filter((ts) => typeof ts === "string") };
 };
-var startWait = async (deps, args) => {
-  const parsed = parseConfig(args, deps.timezone);
-  if (!parsed.ok) return parsed;
-  let slack2;
-  let identity;
+var connect = async (deps) => {
   try {
-    slack2 = await deps.slack();
-    identity = await slack2.authTest(AbortSignal.timeout(8e3));
+    const slack2 = await deps.slack();
+    return { ok: true, slack: slack2, identity: await slack2.authTest(AbortSignal.timeout(8e3)) };
   } catch (e) {
     return { ok: false, error: e instanceof SlackError && e.isAuth ? `Slack refused the token (${e.code}). Replace it in Settings \u2192 Extensions \u2192 Slack watch.` : e instanceof Error ? e.message : String(e) };
   }
-  const nowSeconds = deps.now() / 1e3;
-  const saved = deps.store.readCheckpoint(checkpointKey(identity));
-  const cursor = startCursor(saved?.cursor ?? null, nowSeconds);
-  const since = saved === null ? nowSeconds : 0;
-  const state = { v: 1, lastPolledAt: 0, cursor, since, seen: pruneSeen(saved?.seen ?? [], cursor - OVERLAP_SECONDS) };
-  return { ok: true, state, label: identity.team.slice(0, 80) };
 };
-var searchSince = async (slack2, floor) => {
+var resumeState = (deps, key) => {
+  const nowSeconds = deps.now() / 1e3;
+  const saved = deps.store.readCheckpoint(key);
+  const cursor = startCursor(saved?.cursor ?? null, nowSeconds);
+  return {
+    v: 1,
+    lastPolledAt: saved === null ? 0 : Math.min(saved.updatedAt ?? 0, deps.now()),
+    cursor,
+    since: saved === null ? nowSeconds : 0,
+    seen: pruneSeen(saved?.seen ?? [], cursor - OVERLAP_SECONDS)
+  };
+};
+var idleState = (state, now) => {
+  const nowSeconds = now / 1e3;
+  return fitState({ v: 1, lastPolledAt: now, cursor: nowSeconds, since: state.since, seen: pruneSeen(state.seen, nowSeconds - OVERLAP_SECONDS) });
+};
+var startWait = async (deps, args) => {
+  const parsed = parseConfig(args, deps.timezone);
+  if (!parsed.ok) return parsed;
+  const connected = await connect(deps);
+  if (!connected.ok) return connected;
+  const { identity } = connected;
+  return { ok: true, state: resumeState(deps, checkpointKey(identity)), label: identity.team.slice(0, 80) };
+};
+var searchSince = async (slack2, floor, inChannel) => {
   const afterDay = searchAfterDay(floor);
   const found = [];
   for (let page = 1; page <= MAX_SEARCH_PAGES; page += 1) {
-    const result = await slack2.searchPage(afterDay, page);
+    const result = await slack2.searchPage(afterDay, page, inChannel);
     found.push(...result.matches);
     if (result.matches.length === 0 || page >= result.pages) return { found, capped: false };
     const oldest = Math.min(...result.matches.map((match) => Number(match.ts)));
@@ -623,19 +706,17 @@ var searchSince = async (slack2, floor) => {
   }
   return { found, capped: true };
 };
-var describe = async (slack2, config, userId, members, fresh) => {
+var describe = async (slack2, filter, userId, locate, fresh) => {
   const messages = [];
   const mentionNames = /* @__PURE__ */ new Map();
   let lookups = 0;
   for (const found of fresh) {
-    const conversation = members.get(found.channelId);
-    if (conversation === void 0) continue;
-    const partner = conversation.dm && conversation.userId !== null ? (await slack2.user(conversation.userId)).name : null;
-    if (!matchesChannels(config.channels, conversation, partner)) continue;
-    if (config.ignoreOwn && found.userId === userId) continue;
-    if (config.ignoreBots && found.bot) continue;
+    const where = await locate(found);
+    if (where === null) continue;
+    if (filter.ignoreOwn && found.userId === userId) continue;
+    if (filter.ignoreBots && found.bot) continue;
     const author = found.userId === null ? null : await slack2.user(found.userId);
-    if (config.ignoreBots && author?.bot === true) continue;
+    if (filter.ignoreBots && author?.bot === true) continue;
     for (const id of mentionedUserIds(found.text)) {
       if (mentionNames.has(id) || lookups >= MENTION_LOOKUPS_MAX) continue;
       lookups += 1;
@@ -644,9 +725,9 @@ var describe = async (slack2, config, userId, members, fresh) => {
     messages.push({
       ts: found.ts,
       at: new Date(Number(found.ts) * 1e3).toISOString(),
-      conversationId: conversation.id,
-      conversation: conversationLabel(conversation, partner),
-      dm: conversation.dm || conversation.mpim,
+      conversationId: where.id,
+      conversation: where.label,
+      dm: where.dm,
       authorId: found.userId,
       author: author?.name ?? found.username ?? "bot",
       permalink: found.permalink,
@@ -654,6 +735,13 @@ var describe = async (slack2, config, userId, members, fresh) => {
     });
   }
   return messages;
+};
+var deliver = (deps, delivery) => {
+  const { identity, messages, now } = delivery;
+  const nowSeconds = now / 1e3;
+  const file = deps.store.writeDelivery({ generatedAt: new Date(now).toISOString(), workspace: identity.team, userId: identity.userId, ...delivery.extra, capped: delivery.capped, count: messages.length, messages }, now, delivery.waitId);
+  deps.store.writeCheckpoint(delivery.key, { cursor: nowSeconds, seen: pruneSeen([...delivery.state.seen, ...messages.filter((message) => message.parent !== true).map((message) => message.ts)], nowSeconds - OVERLAP_SECONDS), updatedAt: now });
+  return file;
 };
 var checkWait = async (deps, wait) => {
   const parsed = parseConfig(wait.args, deps.timezone);
@@ -670,18 +758,109 @@ var checkWait = async (deps, wait) => {
   const { found, capped } = await searchSince(slack2, floor);
   const seen = new Set(state.seen);
   const fresh = freshMessages(found.filter((match) => members.has(match.channelId)), floor, seen);
-  const messages = await describe(slack2, config, identity.userId, members, fresh);
-  if (messages.length === 0) {
-    const next = { v: 1, lastPolledAt: now, cursor: nowSeconds, since: state.since, seen: pruneSeen(state.seen, nowSeconds - OVERLAP_SECONDS) };
-    return { id: wait.id, fired: false, state: fitState(next) };
-  }
-  const file = deps.store.writeDelivery({ generatedAt: new Date(now).toISOString(), workspace: identity.team, userId: identity.userId, capped, count: messages.length, messages }, now, wait.id);
-  deps.store.writeCheckpoint(checkpointKey(identity), { cursor: nowSeconds, seen: pruneSeen([...state.seen, ...messages.map((message) => message.ts)], nowSeconds - OVERLAP_SECONDS), updatedAt: now });
+  const locate = async (match) => {
+    const conversation = members.get(match.channelId);
+    if (conversation === void 0) return null;
+    const partner = conversation.dm && conversation.userId !== null ? (await slack2.user(conversation.userId)).name : null;
+    if (!matchesChannels(config.channels, conversation, partner)) return null;
+    return { id: conversation.id, label: conversationLabel(conversation, partner), dm: conversation.dm || conversation.mpim };
+  };
+  const messages = await describe(slack2, config, identity.userId, locate, fresh);
+  if (messages.length === 0) return { id: wait.id, fired: false, state: idleState(state, now) };
+  const file = deliver(deps, { waitId: wait.id, key: checkpointKey(identity), identity, state, messages, capped, now });
   return { id: wait.id, fired: true, summary: buildSummary(messages, file, capped) };
+};
+
+// src/service/thread-watch.ts
+var MAX_REPLY_PAGES = 10;
+var REPLY_PAGE_SIZE = 200;
+var threadKey = (identity, ref) => `thread:${identity.teamId}:${identity.userId}:${ref.channelId}:${ref.threadTs}`;
+var repliesSince = async (slack2, ref, floor) => {
+  const found = [];
+  let cursor = "";
+  for (let page = 1; page <= MAX_REPLY_PAGES; page += 1) {
+    const result = await slack2.repliesPage(ref, { oldest: floor, limit: REPLY_PAGE_SIZE, cursor });
+    found.push(...result.messages.filter((message) => message.ts !== ref.threadTs));
+    if (result.next === "") return { found, capped: false };
+    cursor = result.next;
+  }
+  return { found, capped: true };
+};
+var searchThread = async (slack2, ref, floor) => {
+  const { found, capped } = await searchSince(slack2, floor, ref.channelId);
+  return { found: found.filter((message) => message.ts !== ref.threadTs && permalinkThreadTs(message.permalink) === ref.threadTs), capped };
+};
+var threadSince = async (slack2, ref, floor) => {
+  if (!slack2.repliesBlocked()) {
+    try {
+      return await repliesSince(slack2, ref, floor);
+    } catch (e) {
+      if (!(e instanceof SlackError && e.code === "missing_scope")) throw e;
+    }
+  }
+  return searchThread(slack2, ref, floor);
+};
+var startThread = async (deps, args) => {
+  const parsed = parseThreadConfig(args, deps.timezone);
+  if (!parsed.ok) return parsed;
+  const { thread } = parsed.config;
+  const connected = await connect(deps);
+  if (!connected.ok) return connected;
+  const { slack: slack2, identity } = connected;
+  try {
+    await slack2.repliesPage(thread, { limit: 1 }, AbortSignal.timeout(8e3));
+  } catch (e) {
+    if (!(e instanceof SlackError)) return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    if (e.code !== "missing_scope") return { ok: false, error: `Slack could not read that thread (${e.code}). Check the permalink and that the token's owner can see the conversation.` };
+  }
+  return { ok: true, state: resumeState(deps, threadKey(identity, thread)), label: `Thread ${thread.channelId} ${thread.threadTs}` };
+};
+var checkThread = async (deps, wait) => {
+  const parsed = parseThreadConfig(wait.args, deps.timezone);
+  if (!parsed.ok) return { id: wait.id, fired: false };
+  const { config } = parsed;
+  const ref = config.thread;
+  const now = deps.now();
+  const nowSeconds = now / 1e3;
+  const state = readState(wait.state) ?? { v: 1, lastPolledAt: 0, cursor: nowSeconds, since: nowSeconds, seen: [] };
+  if (!isActive(now, config) || !intervalElapsed(now, state.lastPolledAt, config.minIntervalMs)) return { id: wait.id, fired: false };
+  const slack2 = await deps.slack();
+  const identity = await slack2.authTest();
+  const floor = Math.max(state.cursor - OVERLAP_SECONDS, state.since);
+  const { found, capped } = await threadSince(slack2, ref, floor);
+  const fresh = freshMessages(found, floor, new Set(state.seen));
+  let members = null;
+  const locate = async (match) => {
+    members ??= await slack2.memberConversations();
+    const conversation = members.get(match.channelId);
+    if (conversation === void 0) return { id: match.channelId, label: `#${match.channelName}`, dm: false };
+    const partner = conversation.dm && conversation.userId !== null ? (await slack2.user(conversation.userId)).name : null;
+    return { id: conversation.id, label: conversationLabel(conversation, partner), dm: conversation.dm || conversation.mpim };
+  };
+  const replies = await describe(slack2, config, identity.userId, locate, fresh);
+  if (replies.length === 0) return { id: wait.id, fired: false, state: idleState(state, now) };
+  const messages = [...replies];
+  if (config.includeParent && !slack2.repliesBlocked()) {
+    const root = await rootMessage(deps, slack2, ref);
+    const [parent] = root === null ? [] : await describe(slack2, { ignoreOwn: false, ignoreBots: false }, identity.userId, locate, [root]);
+    if (parent !== void 0) messages.unshift({ ...parent, parent: true });
+  }
+  const file = deliver(deps, { waitId: wait.id, key: threadKey(identity, ref), identity, state, messages, capped, now, extra: { thread: { channelId: ref.channelId, threadTs: ref.threadTs } } });
+  return { id: wait.id, fired: true, summary: buildSummary(messages, file, capped, threadHeader(messages, ref.threadTs, capped)) };
+};
+var rootMessage = async (deps, slack2, ref) => {
+  try {
+    const { messages } = await slack2.repliesPage(ref, { limit: 1 });
+    return messages.find((message) => message.ts === ref.threadTs) ?? null;
+  } catch (e) {
+    deps.log(`slack-watch: cannot read the thread root: ${e instanceof Error ? e.message : String(e)}`);
+    return null;
+  }
 };
 
 // src/service/app.ts
 var WAIT_TYPE = "new-messages";
+var THREAD_WAIT_TYPE = "thread";
 var failure = (e) => {
   const message = e instanceof Error ? e.message : String(e);
   return [e instanceof SlackError && e.code === "ratelimited" ? 429 : 502, { message }];
@@ -692,8 +871,9 @@ var createApp = (deps) => ({
     if (method === "POST" && path === "/waits/start") {
       const request = readWaitStartRequest(body);
       if (request === null) return [400, { message: "Not a wait start request" }];
-      if (request.wait.type !== WAIT_TYPE) return [200, { ok: false, error: `Unknown wait type ${request.wait.type}` }];
-      return [200, await startWait(deps, request.wait.args)];
+      if (request.wait.type === WAIT_TYPE) return [200, await startWait(deps, request.wait.args)];
+      if (request.wait.type === THREAD_WAIT_TYPE) return [200, await startThread(deps, request.wait.args)];
+      return [200, { ok: false, error: `Unknown wait type ${request.wait.type}` }];
     }
     if (method === "POST" && path === "/waits/check") {
       const request = readWaitCheckRequest(body);
@@ -701,8 +881,8 @@ var createApp = (deps) => ({
       const results = [];
       try {
         for (const wait of request.waits) {
-          if (wait.type !== WAIT_TYPE) continue;
-          results.push(await checkWait(deps, wait));
+          if (wait.type === WAIT_TYPE) results.push(await checkWait(deps, wait));
+          else if (wait.type === THREAD_WAIT_TYPE) results.push(await checkThread(deps, wait));
         }
       } catch (e) {
         deps.log(`slack-watch: check failed: ${e instanceof Error ? e.message : String(e)}`);
@@ -718,6 +898,8 @@ var createApp = (deps) => ({
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 var DELIVERIES_KEPT = 20;
+var THREAD_PREFIX = "thread:";
+var THREAD_KEPT_MS = 30 * 864e5;
 var isCheckpoint = (value) => {
   const entry = value;
   return entry !== null && typeof entry === "object" && typeof entry.cursor === "number" && Array.isArray(entry.seen) && entry.seen.every((ts) => typeof ts === "string");
@@ -744,7 +926,11 @@ var createStore = (dir, log2 = () => {
     writeCheckpoint: (key, checkpoint) => {
       mkdirSync(dir, { recursive: true });
       const temp = `${checkpointFile}.tmp`;
-      writeFileSync(temp, JSON.stringify({ ...readAll(), [key]: checkpoint }, null, 2), { mode: 384 });
+      const all = { ...readAll(), [key]: checkpoint };
+      for (const [name, entry] of Object.entries(all)) {
+        if (name.startsWith(THREAD_PREFIX) && isCheckpoint(entry) && entry.updatedAt < checkpoint.updatedAt - THREAD_KEPT_MS) delete all[name];
+      }
+      writeFileSync(temp, JSON.stringify(all, null, 2), { mode: 384 });
       renameSync(temp, checkpointFile);
     },
     writeDelivery: (payload, at, waitId) => {

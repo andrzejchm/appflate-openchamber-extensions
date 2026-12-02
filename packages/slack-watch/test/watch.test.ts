@@ -27,6 +27,68 @@ test('start with a checkpoint resumes from it and keeps the ids already delivere
   assert.deepEqual(started.state.seen, [ts(10), ts(3500)].filter((t) => Number(t) > nowSeconds - 3600 - 600));
 });
 
+test('re-arming inside the gap since the last wake does not call Slack', async () => {
+  const store = memoryStore();
+  store.checkpoints.set('T1:U1', { cursor: nowSeconds - 30, seen: [], updatedAt: NOW - 60_000 });
+  const slack = fakeSlack([[match(10)]]);
+  const d = deps(slack, store);
+  const started = await startWait(d, {});
+  assert.ok(started.ok);
+  assert.equal(started.state.lastPolledAt, NOW - 60_000);
+  slack.calls.splice(0);
+  assert.deepEqual(await check(d, {}, started.state), { id: 'w1', fired: false });
+  assert.equal(slack.calls.length, 0);
+});
+
+test('the gap follows minIntervalMinutes: still closed just before it ends, open after', async () => {
+  const store = memoryStore();
+  store.checkpoints.set('T1:U1', { cursor: nowSeconds - 30, seen: [], updatedAt: NOW - 60_000 });
+  const slack = fakeSlack([[match(10)]]);
+  const d = deps(slack, store);
+  const started = await startWait(d, { minIntervalMinutes: 10 });
+  assert.ok(started.ok);
+  slack.calls.splice(0);
+  d.clock.now = NOW + 9 * 60_000 - 1;
+  assert.equal((await check(d, { minIntervalMinutes: 10 }, started.state)).fired, false);
+  assert.equal(slack.calls.length, 0);
+  d.clock.now = NOW + 9 * 60_000;
+  const open = await check(d, { minIntervalMinutes: 10 }, started.state);
+  assert.ok(slack.calls.includes('search:1'));
+  assert.ok(open.fired);
+});
+
+test('re-arming after the gap polls at once', async () => {
+  const store = memoryStore();
+  store.checkpoints.set('T1:U1', { cursor: nowSeconds - 30, seen: [], updatedAt: NOW - 3 * 60_000 });
+  const slack = fakeSlack([[match(10)]]);
+  const d = deps(slack, store);
+  const started = await startWait(d, {});
+  assert.ok(started.ok);
+  slack.calls.splice(0);
+  const outcome = await check(d, {}, started.state);
+  assert.ok(slack.calls.includes('search:1'));
+  assert.ok(outcome.fired);
+});
+
+test('re-arming with no checkpoint polls at once', async () => {
+  const slack = fakeSlack([[match(10)]]);
+  const d = deps(slack);
+  const started = await startWait(d, {});
+  assert.ok(started.ok);
+  assert.equal(started.state.lastPolledAt, 0);
+  slack.calls.splice(0);
+  await check(d, {}, started.state);
+  assert.ok(slack.calls.includes('search:1'));
+});
+
+test('a checkpoint dated in the future cannot block a wait for longer than the interval', async () => {
+  const store = memoryStore();
+  store.checkpoints.set('T1:U1', { cursor: nowSeconds - 30, seen: [], updatedAt: NOW + 3_600_000 });
+  const started = await startWait(deps(fakeSlack([]), store), {});
+  assert.ok(started.ok);
+  assert.equal(started.state.lastPolledAt, NOW);
+});
+
 test('start fails with a clear error for a bad argument or a refused token', async () => {
   const bad = await startWait(deps(fakeSlack([])), { timezone: 'Mars/Base' });
   assert.equal(bad.ok, false);
@@ -43,7 +105,7 @@ test('outside the window or before the minimum interval nothing calls Slack', as
   assert.deepEqual(outside, { id: 'w1', fired: false });
   const tooSoon = await check(d, {}, freshState({ lastPolledAt: NOW - 60_000 }));
   assert.deepEqual(tooSoon, { id: 'w1', fired: false });
-  assert.deepEqual(slack.calls, []);
+  assert.equal(slack.calls.length, 0);
   const inside = await check(d, { from: '09:00', to: '13:00', timezone: 'UTC', days: '3' }, freshState({ lastPolledAt: NOW - 150_000 }));
   assert.equal(inside.fired, true);
 });

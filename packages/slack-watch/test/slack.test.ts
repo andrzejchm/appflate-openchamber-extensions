@@ -18,7 +18,7 @@ const fake = (answers: Array<{ status?: number; headers?: Record<string, string>
 test('auth.test sends the token as a bearer and is cached', async () => {
   const { fetch, calls } = fake([{ body: { ok: true, user_id: 'U1', team_id: 'T1', team: 'Acme' } }]);
   const slack = createSlack({ token: 'xoxp-secret', fetch });
-  assert.deepEqual(await slack.authTest(), { userId: 'U1', teamId: 'T1', team: 'Acme' });
+  assert.deepEqual(await slack.authTest(), { userId: 'U1', teamId: 'T1', team: 'Acme', url: '' });
   await slack.authTest();
   assert.equal(calls.length, 1);
   assert.equal(calls[0]?.url, 'https://slack.com/api/auth.test');
@@ -94,6 +94,36 @@ test('search asks newest first and maps matches', async () => {
   assert.equal(calls[0]?.params.get('sort'), 'timestamp');
   assert.equal(calls[0]?.params.get('sort_dir'), 'desc');
   assert.equal(calls[0]?.params.get('page'), '2');
+});
+
+test('search can be limited to one channel', async () => {
+  const { fetch, calls } = fake([{ body: { ok: true, messages: { paging: { pages: 1 }, matches: [] } } }]);
+  await createSlack({ token: 't', fetch }).searchPage('2026-11-30', 1, 'C1');
+  assert.equal(calls[0]?.params.get('query'), 'in:<#C1> after:2026-11-30');
+});
+
+test('replies read one thread with a cursor, map messages and build permalinks from the workspace url', async () => {
+  const { fetch, calls } = fake([
+    { body: { ok: true, url: 'https://acme.slack.com/', user_id: 'U1', team_id: 'T1', team: 'Acme' } },
+    { body: { ok: true, messages: [{ ts: '5.000001', user: 'U2', text: 'hi' }, { ts: '6.000001', bot_id: 'B1', text: 'bot' }, { nope: true }], response_metadata: { next_cursor: 'next' } } },
+  ]);
+  const slack = createSlack({ token: 't', fetch });
+  const page = await slack.repliesPage({ channelId: 'C1', threadTs: '5.000001', origin: null }, { oldest: 4.5, limit: 200, cursor: 'abc' });
+  assert.equal(page.next, 'next');
+  assert.deepEqual(page.messages.map((m) => [m.ts, m.channelId, m.bot, m.permalink]), [
+    ['5.000001', 'C1', false, 'https://acme.slack.com/archives/C1/p5000001?thread_ts=5.000001&cid=C1'],
+    ['6.000001', 'C1', true, 'https://acme.slack.com/archives/C1/p6000001?thread_ts=5.000001&cid=C1'],
+  ]);
+  assert.equal(calls[1]?.url, 'https://slack.com/api/conversations.replies');
+  assert.deepEqual([calls[1]?.params.get('channel'), calls[1]?.params.get('ts'), calls[1]?.params.get('oldest'), calls[1]?.params.get('cursor'), calls[1]?.params.get('limit')], ['C1', '5.000001', '4.500000', 'abc', '200']);
+});
+
+test('a missing history scope is remembered so later checks skip conversations.replies', async () => {
+  const { fetch } = fake([{ body: { ok: false, error: 'missing_scope' } }]);
+  const slack = createSlack({ token: 't', fetch });
+  assert.equal(slack.repliesBlocked(), false);
+  await assert.rejects(slack.repliesPage({ channelId: 'C1', threadTs: '5.0', origin: 'https://acme.slack.com' }, { limit: 1 }), (e: unknown) => e instanceof SlackError && e.code === 'missing_scope');
+  assert.equal(slack.repliesBlocked(), true);
 });
 
 test('a match with only attachments reads the attachment text', () => {

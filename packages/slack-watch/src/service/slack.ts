@@ -1,4 +1,5 @@
-import type { Conversation, Found, SlackUser } from './types.ts';
+import { replyPermalink } from './thread.ts';
+import type { Conversation, Found, SlackUser, ThreadRef } from './types.ts';
 
 const API = 'https://slack.com/api/';
 const CONVERSATIONS_TTL_MS = 3_600_000;
@@ -95,7 +96,8 @@ export type Slack = ReturnType<typeof createSlack>;
 
 export const createSlack = ({ token, fetch, now = Date.now }: { token: string; fetch: FetchLike; now?: () => number }) => {
   let blockedUntil = 0;
-  let identity: { userId: string; teamId: string; team: string } | null = null;
+  let identity: { userId: string; teamId: string; team: string; url: string } | null = null;
+  let historyBlocked = false;
   let conversations: { at: number; byId: Map<string, Conversation> } | null = null;
   const users = new Map<string, { at: number; user: SlackUser }>();
 
@@ -136,7 +138,7 @@ export const createSlack = ({ token, fetch, now = Date.now }: { token: string; f
     const userId = str(body.user_id);
     const teamId = str(body.team_id);
     if (userId === null || teamId === null) throw new SlackError('bad_response', 'Slack auth.test did not name the user');
-    identity = { userId, teamId, team: str(body.team) ?? teamId };
+    identity = { userId, teamId, team: str(body.team) ?? teamId, url: (str(body.url) ?? '').replace(/\/+$/, '') };
     return identity;
   };
 
@@ -172,8 +174,9 @@ export const createSlack = ({ token, fetch, now = Date.now }: { token: string; f
   };
 
   // Newest first, so a poll reads only the pages newer than its cursor.
-  const searchPage = async (afterDay: string, page: number, signal?: AbortSignal): Promise<{ matches: Found[]; pages: number }> => {
-    const body = await call('search.messages', { query: `after:${afterDay}`, sort: 'timestamp', sort_dir: 'desc', count: SEARCH_PAGE_SIZE, page }, signal);
+  const searchPage = async (afterDay: string, page: number, inChannel?: string, signal?: AbortSignal): Promise<{ matches: Found[]; pages: number }> => {
+    const query = `${inChannel === undefined ? '' : `in:<#${inChannel}> `}after:${afterDay}`;
+    const body = await call('search.messages', { query, sort: 'timestamp', sort_dir: 'desc', count: SEARCH_PAGE_SIZE, page }, signal);
     const messages = record(body.messages);
     const matches = (Array.isArray(messages.matches) ? messages.matches : []).flatMap((raw) => {
       const found = mapMatch(raw);
@@ -182,5 +185,29 @@ export const createSlack = ({ token, fetch, now = Date.now }: { token: string; f
     return { matches, pages: Number(record(messages.paging).pages) || 1 };
   };
 
-  return { authTest, memberConversations, user, searchPage };
+  // conversations.replies needs the *:history scopes. The first missing_scope is remembered so later checks go straight to search.
+  const repliesPage = async (ref: ThreadRef, options: { oldest?: number; limit: number; cursor?: string }, signal?: AbortSignal): Promise<{ messages: Found[]; next: string }> => {
+    const base = ref.origin ?? (await authTest(signal)).url;
+    let body: Json;
+    try {
+      body = await call('conversations.replies', {
+        channel: ref.channelId,
+        ts: ref.threadTs,
+        limit: options.limit,
+        ...(options.oldest === undefined ? {} : { oldest: options.oldest.toFixed(6) }),
+        ...(options.cursor === undefined || options.cursor === '' ? {} : { cursor: options.cursor }),
+      }, signal);
+    } catch (e) {
+      if (e instanceof SlackError && e.code === 'missing_scope') historyBlocked = true;
+      throw e;
+    }
+    const messages = (Array.isArray(body.messages) ? body.messages : []).flatMap((raw) => {
+      const ts = str(record(raw).ts);
+      const found = ts === null ? null : mapMatch({ ...record(raw), channel: { id: ref.channelId }, permalink: replyPermalink(base, ref, ts) });
+      return found === null ? [] : [found];
+    });
+    return { messages, next: str(record(body.response_metadata).next_cursor) ?? '' };
+  };
+
+  return { authTest, memberConversations, user, searchPage, repliesPage, repliesBlocked: () => historyBlocked };
 };

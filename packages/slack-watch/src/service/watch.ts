@@ -5,7 +5,7 @@ import { intervalElapsed, isActive } from './schedule.ts';
 import { SlackError, type Slack } from './slack.ts';
 import type { Store } from './store.ts';
 import { buildSummary, cleanText, mentionedUserIds } from './summary.ts';
-import type { Config, Conversation, Found, Message, WaitArgs, WaitState } from './types.ts';
+import type { Config, Found, Message, WaitArgs, WaitState } from './types.ts';
 
 export const MAX_SEARCH_PAGES = 10;
 const MENTION_LOOKUPS_MAX = 25;
@@ -20,6 +20,7 @@ export type Deps = {
 
 export type StartResult = { ok: true; state: WaitState; label: string } | { ok: false; error: string };
 export type CheckOutcome = { id: string; fired: false; state?: WaitState } | { id: string; fired: true; summary: string };
+export type Identity = Awaited<ReturnType<Slack['authTest']>>;
 
 const checkpointKey = (identity: { teamId: string; userId: string }): string => `${identity.teamId}:${identity.userId}`;
 
@@ -30,30 +31,49 @@ export const readState = (raw: unknown): WaitState | null => {
   return { v: 1, lastPolledAt: state.lastPolledAt, cursor: state.cursor, since: state.since, seen: state.seen.filter((ts): ts is string => typeof ts === 'string') };
 };
 
-export const startWait = async (deps: Deps, args: WaitArgs): Promise<StartResult> => {
-  const parsed = parseConfig(args, deps.timezone);
-  if (!parsed.ok) return parsed;
-  let slack: Slack;
-  let identity;
+export const connect = async (deps: Deps): Promise<{ ok: true; slack: Slack; identity: Identity } | { ok: false; error: string }> => {
   try {
-    slack = await deps.slack();
-    identity = await slack.authTest(AbortSignal.timeout(8000));
+    const slack = await deps.slack();
+    return { ok: true, slack, identity: await slack.authTest(AbortSignal.timeout(8000)) };
   } catch (e) {
     return { ok: false, error: e instanceof SlackError && e.isAuth ? `Slack refused the token (${e.code}). Replace it in Settings → Extensions → Slack watch.` : (e instanceof Error ? e.message : String(e)) };
   }
-  const nowSeconds = deps.now() / 1000;
-  const saved = deps.store.readCheckpoint(checkpointKey(identity));
-  const cursor = startCursor(saved?.cursor ?? null, nowSeconds);
-  const since = saved === null ? nowSeconds : 0;
-  const state: WaitState = { v: 1, lastPolledAt: 0, cursor, since, seen: pruneSeen(saved?.seen ?? [], cursor - OVERLAP_SECONDS) };
-  return { ok: true, state, label: identity.team.slice(0, 80) };
 };
 
-const searchSince = async (slack: Slack, floor: number): Promise<{ found: Found[]; capped: boolean }> => {
+// A new wait resumes from the last delivery saved under `key`. That delivery's time is also the last wake, so the
+// first check waits out minIntervalMinutes instead of firing again at once.
+export const resumeState = (deps: Deps, key: string): WaitState => {
+  const nowSeconds = deps.now() / 1000;
+  const saved = deps.store.readCheckpoint(key);
+  const cursor = startCursor(saved?.cursor ?? null, nowSeconds);
+  return {
+    v: 1,
+    lastPolledAt: saved === null ? 0 : Math.min(saved.updatedAt ?? 0, deps.now()),
+    cursor,
+    since: saved === null ? nowSeconds : 0,
+    seen: pruneSeen(saved?.seen ?? [], cursor - OVERLAP_SECONDS),
+  };
+};
+
+export const idleState = (state: WaitState, now: number): WaitState => {
+  const nowSeconds = now / 1000;
+  return fitState({ v: 1, lastPolledAt: now, cursor: nowSeconds, since: state.since, seen: pruneSeen(state.seen, nowSeconds - OVERLAP_SECONDS) });
+};
+
+export const startWait = async (deps: Deps, args: WaitArgs): Promise<StartResult> => {
+  const parsed = parseConfig(args, deps.timezone);
+  if (!parsed.ok) return parsed;
+  const connected = await connect(deps);
+  if (!connected.ok) return connected;
+  const { identity } = connected;
+  return { ok: true, state: resumeState(deps, checkpointKey(identity)), label: identity.team.slice(0, 80) };
+};
+
+export const searchSince = async (slack: Slack, floor: number, inChannel?: string): Promise<{ found: Found[]; capped: boolean }> => {
   const afterDay = searchAfterDay(floor);
   const found: Found[] = [];
   for (let page = 1; page <= MAX_SEARCH_PAGES; page += 1) {
-    const result = await slack.searchPage(afterDay, page);
+    const result = await slack.searchPage(afterDay, page, inChannel);
     found.push(...result.matches);
     if (result.matches.length === 0 || page >= result.pages) return { found, capped: false };
     const oldest = Math.min(...result.matches.map((match) => Number(match.ts)));
@@ -62,19 +82,26 @@ const searchSince = async (slack: Slack, floor: number): Promise<{ found: Found[
   return { found, capped: true };
 };
 
-const describe = async (slack: Slack, config: Config, userId: string, members: Map<string, Conversation>, fresh: Found[]): Promise<Message[]> => {
+export type Located = { id: string; label: string; dm: boolean };
+
+// `locate` names the conversation of a message, or returns null to drop it.
+export const describe = async (
+  slack: Slack,
+  filter: Pick<Config, 'ignoreOwn' | 'ignoreBots'>,
+  userId: string,
+  locate: (found: Found) => Promise<Located | null>,
+  fresh: Found[],
+): Promise<Message[]> => {
   const messages: Message[] = [];
   const mentionNames = new Map<string, string>();
   let lookups = 0;
   for (const found of fresh) {
-    const conversation = members.get(found.channelId);
-    if (conversation === undefined) continue;
-    const partner = conversation.dm && conversation.userId !== null ? (await slack.user(conversation.userId)).name : null;
-    if (!matchesChannels(config.channels, conversation, partner)) continue;
-    if (config.ignoreOwn && found.userId === userId) continue;
-    if (config.ignoreBots && found.bot) continue;
+    const where = await locate(found);
+    if (where === null) continue;
+    if (filter.ignoreOwn && found.userId === userId) continue;
+    if (filter.ignoreBots && found.bot) continue;
     const author = found.userId === null ? null : await slack.user(found.userId);
-    if (config.ignoreBots && author?.bot === true) continue;
+    if (filter.ignoreBots && author?.bot === true) continue;
     for (const id of mentionedUserIds(found.text)) {
       if (mentionNames.has(id) || lookups >= MENTION_LOOKUPS_MAX) continue;
       lookups += 1;
@@ -83,9 +110,9 @@ const describe = async (slack: Slack, config: Config, userId: string, members: M
     messages.push({
       ts: found.ts,
       at: new Date(Number(found.ts) * 1000).toISOString(),
-      conversationId: conversation.id,
-      conversation: conversationLabel(conversation, partner),
-      dm: conversation.dm || conversation.mpim,
+      conversationId: where.id,
+      conversation: where.label,
+      dm: where.dm,
       authorId: found.userId,
       author: author?.name ?? found.username ?? 'bot',
       permalink: found.permalink,
@@ -93,6 +120,15 @@ const describe = async (slack: Slack, config: Config, userId: string, members: M
     });
   }
   return messages;
+};
+
+// Saves the full list and moves the checkpoint before the caller reports the wake: delivery is at most once.
+export const deliver = (deps: Deps, delivery: { waitId: string; key: string; identity: Identity; state: WaitState; messages: Message[]; capped: boolean; now: number; extra?: Record<string, unknown> }): string => {
+  const { identity, messages, now } = delivery;
+  const nowSeconds = now / 1000;
+  const file = deps.store.writeDelivery({ generatedAt: new Date(now).toISOString(), workspace: identity.team, userId: identity.userId, ...delivery.extra, capped: delivery.capped, count: messages.length, messages }, now, delivery.waitId);
+  deps.store.writeCheckpoint(delivery.key, { cursor: nowSeconds, seen: pruneSeen([...delivery.state.seen, ...messages.filter((message) => message.parent !== true).map((message) => message.ts)], nowSeconds - OVERLAP_SECONDS), updatedAt: now });
+  return file;
 };
 
 export const checkWait = async (deps: Deps, wait: { id: string; args: WaitArgs; state: unknown }): Promise<CheckOutcome> => {
@@ -112,14 +148,17 @@ export const checkWait = async (deps: Deps, wait: { id: string; args: WaitArgs; 
   const { found, capped } = await searchSince(slack, floor);
   const seen = new Set(state.seen);
   const fresh = freshMessages(found.filter((match) => members.has(match.channelId)), floor, seen);
-  const messages = await describe(slack, config, identity.userId, members, fresh);
+  const locate = async (match: Found): Promise<Located | null> => {
+    const conversation = members.get(match.channelId);
+    if (conversation === undefined) return null;
+    const partner = conversation.dm && conversation.userId !== null ? (await slack.user(conversation.userId)).name : null;
+    if (!matchesChannels(config.channels, conversation, partner)) return null;
+    return { id: conversation.id, label: conversationLabel(conversation, partner), dm: conversation.dm || conversation.mpim };
+  };
+  const messages = await describe(slack, config, identity.userId, locate, fresh);
 
-  if (messages.length === 0) {
-    const next: WaitState = { v: 1, lastPolledAt: now, cursor: nowSeconds, since: state.since, seen: pruneSeen(state.seen, nowSeconds - OVERLAP_SECONDS) };
-    return { id: wait.id, fired: false, state: fitState(next) };
-  }
+  if (messages.length === 0) return { id: wait.id, fired: false, state: idleState(state, now) };
 
-  const file = deps.store.writeDelivery({ generatedAt: new Date(now).toISOString(), workspace: identity.team, userId: identity.userId, capped, count: messages.length, messages }, now, wait.id);
-  deps.store.writeCheckpoint(checkpointKey(identity), { cursor: nowSeconds, seen: pruneSeen([...state.seen, ...messages.map((message) => message.ts)], nowSeconds - OVERLAP_SECONDS), updatedAt: now });
+  const file = deliver(deps, { waitId: wait.id, key: checkpointKey(identity), identity, state, messages, capped, now });
   return { id: wait.id, fired: true, summary: buildSummary(messages, file, capped) };
 };

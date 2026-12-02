@@ -72,6 +72,10 @@ const wait = (args: Record<string, unknown>, state: unknown) => ({ id: 'w1', typ
 const checkBody = (waits: unknown[]): string => JSON.stringify({ v: 1, requestId: 'r', waits });
 const startBody = (args: Record<string, unknown>): string => JSON.stringify({ v: 1, requestId: 'r', wait: { id: 'w1', type: 'new-messages', args, session: { id: 'ses_1', directory: null } } });
 
+const THREAD = 'https://acme.slack.com/archives/C0123ABCD/p1796253686367809?thread_ts=1796224745.009029';
+const threadWait = (args: Record<string, unknown>, state: unknown) => ({ id: 'w2', type: 'thread', args: { thread: THREAD, ...args }, state });
+const threadStart = (args: Record<string, unknown>): string => JSON.stringify({ v: 1, requestId: 'r', wait: { id: 'w2', type: 'thread', args, session: { id: 'ses_1', directory: null } } });
+
 test('every request needs the service bearer, health answers 200', async () => {
   assert.equal((await call('GET', '/health', undefined, 'Bearer wrong')).status, 401);
   assert.equal((await call('GET', '/health')).status, 200);
@@ -101,4 +105,37 @@ test('outside the window or inside the minimum interval a check answers fired:fa
   const gated = await call('POST', '/waits/check', checkBody([wait({ days: String(tomorrow), timezone: 'UTC' }, state), wait({}, { ...state, lastPolledAt: Date.now() })]));
   assert.equal(gated.status, 200);
   assert.deepEqual(gated.json, { results: [{ id: 'w1', fired: false }, { id: 'w1', fired: false }] });
+});
+
+test('a thread wait refuses a bad thread at start, naming what a thread looks like', async () => {
+  settings = { 'slack-token': 'xoxp-not-a-real-token' };
+  for (const args of [{}, { thread: 'nonsense' }, { thread: 'https://acme.slack.com/archives/C0123ABCD' }]) {
+    const { status, json } = await call('POST', '/waits/start', threadStart(args));
+    assert.equal(status, 200);
+    assert.equal(json.ok, false);
+    assert.match(json.error, /thread must be a Slack message permalink/);
+  }
+  const badWindow = await call('POST', '/waits/start', threadStart({ thread: THREAD, from: '09:00' }));
+  assert.equal(badWindow.json.ok, false);
+});
+
+test('a thread wait outside its window or inside its gap answers fired:false without calling Slack', async () => {
+  settings = { 'slack-token': 'xoxp-not-a-real-token' };
+  const state = { v: 1, lastPolledAt: 0, cursor: Date.now() / 1000 - 60, since: 0, seen: [] };
+  const today = new Date().getUTCDay() || 7;
+  const tomorrow = (today % 7) + 1;
+  const gated = await call('POST', '/waits/check', checkBody([
+    threadWait({ days: String(tomorrow), timezone: 'UTC' }, state),
+    threadWait({}, { ...state, lastPolledAt: Date.now() }),
+    threadWait({ thread: 'garbage' }, state),
+  ]));
+  assert.equal(gated.status, 200);
+  assert.deepEqual(gated.json, { results: [{ id: 'w2', fired: false }, { id: 'w2', fired: false }, { id: 'w2', fired: false }] });
+});
+
+test('waits of both types in one check are answered in order', async () => {
+  settings = { 'slack-token': 'xoxp-not-a-real-token' };
+  const state = { v: 1, lastPolledAt: Date.now(), cursor: Date.now() / 1000 - 60, since: 0, seen: [] };
+  const mixed = await call('POST', '/waits/check', checkBody([wait({}, state), threadWait({}, state), { id: 'x', type: 'other', args: {}, state }]));
+  assert.deepEqual(mixed.json, { results: [{ id: 'w1', fired: false }, { id: 'w2', fired: false }] });
 });

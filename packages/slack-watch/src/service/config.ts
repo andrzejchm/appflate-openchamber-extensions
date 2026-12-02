@@ -1,4 +1,5 @@
-import type { Config, WaitArgs } from './types.ts';
+import { parseThreadRef } from './thread.ts';
+import type { Config, ThreadConfig, WaitArgs } from './types.ts';
 
 export const MIN_INTERVAL_MINUTES = 0.5;
 export const MAX_INTERVAL_MINUTES = 1440;
@@ -84,4 +85,14 @@ export const parseConfig = (args: WaitArgs, fallbackTimezone: string): { ok: tru
       channels,
     },
   };
+};
+
+export const parseThreadConfig = (args: WaitArgs, fallbackTimezone: string): { ok: true; config: ThreadConfig } | { ok: false; error: string } => {
+  const parsed = parseConfig(args, fallbackTimezone);
+  if (!parsed.ok) return parsed;
+  const thread = parseThreadRef(args.thread);
+  if (thread === null) {
+    return { ok: false, error: 'thread must be a Slack message permalink (https://<team>.slack.com/archives/C0123ABCD/p1796253686367809) or <channelId>:<thread_ts> such as C0123ABCD:1796253686.367809.' };
+  }
+  return { ok: true, config: { ...parsed.config, thread, includeParent: typeof args.includeParent === 'boolean' ? args.includeParent : false } };
 };

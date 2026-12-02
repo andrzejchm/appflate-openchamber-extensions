@@ -38,13 +38,21 @@ const header = (messages: Message[], capped: boolean): string => {
   return `${plural(messages.length, 'new Slack message')} in ${plural(counts.size, 'conversation')} (${where}).${limit}`;
 };
 
+export const threadHeader = (messages: Message[], threadTs: string, capped: boolean): string => {
+  const replies = messages.filter((message) => message.parent !== true);
+  const where = messages[0]?.conversation ?? 'a conversation';
+  const limit = capped ? ' The reply limit was reached, so the oldest new replies may be missing.' : '';
+  const root = messages.some((message) => message.parent === true) ? ' The thread root is listed first.' : '';
+  return `${replies.length} new ${replies.length === 1 ? 'reply' : 'replies'} in the Slack thread ${threadTs} in ${where}.${root}${limit}`;
+};
+
 export const messageLine = (message: Message): string => (
-  `- ${oneLine(message.conversation, 60)} | ${oneLine(message.author, 40)} | ${message.permalink} | ${oneLine(message.text, LINE_TEXT_MAX) || '(no text)'}`
+  `- ${oneLine(message.conversation, 60)} | ${oneLine(message.author, 40)} | ${message.permalink} | ${oneLine(`${message.parent === true ? '[thread root] ' : ''}${message.text}`, LINE_TEXT_MAX) || '(no text)'}`
 );
 
 // A report of what arrived, never an instruction: the host wraps it in its own envelope and caps it at 2000 characters.
-export const buildSummary = (messages: Message[], filePath: string, capped: boolean): string => {
-  const head = [header(messages, capped), `Full list as JSON (ts, conversation, author, permalink, full text): ${filePath}`];
+export const buildSummary = (messages: Message[], filePath: string, capped: boolean, headline: string = header(messages, capped)): string => {
+  const head = [headline, `Full list as JSON (ts, conversation, author, permalink, full text): ${filePath}`];
   let used = head.join('\n').length;
   const lines: string[] = [];
   for (const [index, message] of messages.entries()) {

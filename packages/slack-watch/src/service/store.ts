@@ -3,6 +3,9 @@ import { join } from 'node:path';
 import type { Checkpoint } from './types.ts';
 
 export const DELIVERIES_KEPT = 20;
+// A thread wait saves a checkpoint per thread; forget the ones nobody has delivered to for a month.
+export const THREAD_PREFIX = 'thread:';
+export const THREAD_KEPT_MS = 30 * 86_400_000;
 
 export type Store = {
   readCheckpoint(key: string): Checkpoint | null;
@@ -38,7 +41,11 @@ export const createStore = (dir: string, log: (line: string) => void = () => {})
     writeCheckpoint: (key, checkpoint) => {
       mkdirSync(dir, { recursive: true });
       const temp = `${checkpointFile}.tmp`;
-      writeFileSync(temp, JSON.stringify({ ...readAll(), [key]: checkpoint }, null, 2), { mode: 0o600 });
+      const all = { ...readAll(), [key]: checkpoint };
+      for (const [name, entry] of Object.entries(all)) {
+        if (name.startsWith(THREAD_PREFIX) && isCheckpoint(entry) && entry.updatedAt < checkpoint.updatedAt - THREAD_KEPT_MS) delete all[name];
+      }
+      writeFileSync(temp, JSON.stringify(all, null, 2), { mode: 0o600 });
       renameSync(temp, checkpointFile);
     },
     writeDelivery: (payload, at, waitId) => {
