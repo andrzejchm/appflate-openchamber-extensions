@@ -1,15 +1,18 @@
 {
-  "name": "openchamber-beads",
-  "version": "0.4.0",
-  "description": "OpenChamber board of beads (bd) with links to the sessions that hold them; read-only except adding comments",
+  "name": "appflate-openchamber-extensions",
+  "version": "0.0.0",
+  "description": "OpenChamber extensions by Andrzej Chmielewski",
   "private": true,
   "license": "MIT",
   "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
   "scripts": {
-    "build": "node scripts/build.mjs",
-    "typecheck": "tsc --noEmit",
-    "test": "node --test --experimental-strip-types test/*.test.ts",
-    "check": "npm run typecheck && npm test && npm run build"
+    "build": "npm run build --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "check": "npm run check --workspaces --if-present"
   },
   "devDependencies": {
     "@openchamber/sdk": "^2.8.1",
@@ -17,37 +20,8 @@
     "esbuild": "^0.28.2",
     "typescript": "^7.0.2"
   },
-  "openchamber": {
-    "apiVersion": 1,
-    "engines": {
-      "openchamber": ">=2.8.0"
-    },
-    "id": "beads",
-    "name": "Beads",
-    "icon": "layout-column",
-    "contributes": {
-      "panel": {
-        "entry": "panel/index.html",
-        "mobile": true
-      },
-      "page": true,
-      "capabilities": [
-        "sessions"
-      ],
-      "service": {
-        "entry": "service/main.js",
-        "runtime": "host",
-        "permissions": {
-          "exec": [
-            "bd"
-          ]
-        }
-      },
-      "sessionControl": {}
-    }
-  },
   "repository": {
     "type": "git",
-    "url": "https://github.com/andrzejchm/openchamber-beads"
+    "url": "https://github.com/andrzejchm/appflate-openchamber-extensions"
   }
 }
