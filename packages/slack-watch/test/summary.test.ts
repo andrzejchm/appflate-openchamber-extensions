@@ -4,7 +4,7 @@ import { fitState, freshMessages, pruneSeen, searchAfterDay, startCursor } from 
 import { buildSummary, channelHeader, cleanText, oneLine, SUMMARY_MAX } from '../src/service/summary.ts';
 import type { Found, Message } from '../src/service/types.ts';
 
-const wake = (messages: Message[], filePath: string, capped = false): string => buildSummary(messages, filePath, channelHeader(messages, capped, 'Aurora'));
+const wake = (messages: Message[], filePath: string, capped = false): string => buildSummary(messages, filePath, channelHeader(messages, capped, 'Acme'));
 
 const message = (n: number, over: Partial<Message> = {}): Message => ({
   ts: `${1_800_000_000 + n}.000100`,
@@ -22,7 +22,7 @@ const message = (n: number, over: Partial<Message> = {}): Message => ({
 test('a short list is printed whole, each message on one line', () => {
   const summary = wake([message(1), message(2)], '/data/deliveries/a.json');
   const lines = summary.split('\n');
-  assert.match(lines[0] ?? '', /^2 new Slack messages in 2 conversations \(.*\) in the Aurora Slack workspace\.$/);
+  assert.match(lines[0] ?? '', /^2 new Slack messages in 2 conversations \(.*\) in the Acme Slack workspace\.$/);
   assert.match(lines[1] ?? '', /\/data\/deliveries\/a\.json$/);
   assert.equal(lines.length, 4);
   assert.match(lines[2] ?? '', /^- DM @Ann \| Ann Example \| https:\/\/acme\.slack\.com\/archives\/C1\/p1 \| message number 1 x+…$/);

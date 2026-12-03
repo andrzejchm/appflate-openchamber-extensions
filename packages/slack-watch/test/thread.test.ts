@@ -5,10 +5,10 @@ import { SUMMARY_MAX } from '../src/service/summary.ts';
 import { parseThreadRef, permalinkThreadTs } from '../src/service/thread.ts';
 import { checkThread, startThread } from '../src/service/thread-watch.ts';
 import type { WaitState } from '../src/service/types.ts';
-import { deps, fakeSlack, match, memoryStore, NOW, nowSeconds, reply, rootMatch, ROOT_TS, THREAD, ts } from './helpers.ts';
+import { deps, fakeSlack, match, memoryStore, NOW, nowSeconds, reply, rootMatch, ROOT_TS, THREAD, TOKEN_REF, ts } from './helpers.ts';
 
 const KEY = `thread:T1:U1:C1:${ROOT_TS}`;
-const freshState = (over: Partial<WaitState> = {}): WaitState => ({ v: 1, lastPolledAt: 0, cursor: nowSeconds - 120, since: nowSeconds - 3600, seen: [], ...over });
+const freshState = (over: Partial<WaitState> = {}): WaitState => ({ v: 1, lastPolledAt: 0, cursor: nowSeconds - 120, since: nowSeconds - 3600, seen: [], token: TOKEN_REF, ...over });
 const check = (d: ReturnType<typeof deps>, args: Record<string, string | number | boolean> = {}, state: unknown = freshState()) => checkThread(d, { id: 'w1', args: { thread: THREAD, ...args }, state });
 const withReplies = (pages: ReturnType<typeof reply>[][], extra: Parameters<typeof fakeSlack>[2] = {}) => fakeSlack([], undefined, { root: rootMatch(), pages, ...extra });
 
@@ -41,28 +41,28 @@ test('thread config reuses the channel wait rules and defaults includeParent to 
   assert.equal(parseThreadConfig({ thread: THREAD, includeParent: true }, 'UTC').ok, true);
   assert.equal(parseThreadConfig({}, 'UTC').ok, false);
   assert.equal(parseThreadConfig({ thread: THREAD, minIntervalMinutes: 0.1 }, 'UTC').ok, false);
-  assert.equal(parseThreadConfig({ thread: THREAD, from: '09:00' }, 'UTC').ok, false);
+  assert.equal(parseThreadConfig({ thread: THREAD, window: '09:00' }, 'UTC').ok, false);
 });
 
 test('start refuses an unparsable thread before it talks to Slack', async () => {
   const slack = fakeSlack([]);
-  const started = await startThread(deps(slack), { thread: 'not a thread' });
+  const started = await startThread(deps(slack), { thread: 'not a thread' }, '/proj');
   assert.equal(started.ok, false);
   assert.match((started as { error: string }).error, /thread must be a Slack message permalink/);
   assert.equal(slack.calls.length, 0);
 });
 
 test('start checks that Slack can read the thread and names the Slack error code', async () => {
-  const missing = await startThread(deps(fakeSlack([], undefined, { failWith: 'thread_not_found' })), { thread: THREAD });
+  const missing = await startThread(deps(fakeSlack([], undefined, { failWith: 'thread_not_found' })), { thread: THREAD }, '/proj');
   assert.equal(missing.ok, false);
   assert.match((missing as { error: string }).error, /thread_not_found/);
-  const noScope = await startThread(deps(fakeSlack([], undefined, { failWith: 'missing_scope' })), { thread: THREAD });
+  const noScope = await startThread(deps(fakeSlack([], undefined, { failWith: 'missing_scope' })), { thread: THREAD }, '/proj');
   assert.ok(noScope.ok, 'a token without history scopes falls back to search');
 });
 
 test('start without a saved delivery begins now and polls at once', async () => {
   const slack = fakeSlack([], undefined, { root: rootMatch() });
-  const started = await startThread(deps(slack), { thread: THREAD });
+  const started = await startThread(deps(slack), { thread: THREAD }, '/proj');
   assert.ok(started.ok);
   assert.equal(started.state.cursor, nowSeconds);
   assert.equal(started.state.since, nowSeconds);
@@ -77,7 +77,7 @@ test('start resumes from the thread checkpoint and honours the gap since the las
   store.checkpoints.set('T1:U1', { cursor: nowSeconds - 10, seen: [], updatedAt: NOW });
   const slack = withReplies([[reply(20)]]);
   const d = deps(slack, store);
-  const started = await startThread(d, { thread: THREAD });
+  const started = await startThread(d, { thread: THREAD }, '/proj');
   assert.ok(started.ok);
   assert.equal(started.state.cursor, nowSeconds - 3600);
   assert.equal(started.state.since, 0);
@@ -95,7 +95,7 @@ test('fires with the new replies, saves the full list and a checkpoint of its ow
   const outcome = await check(d);
   assert.ok(outcome.fired);
   const [header, file, ...lines] = outcome.summary.split('\n');
-  assert.equal(header, `2 new replies in the Slack thread ${ROOT_TS} in #dev in the Stikky Slack workspace.`);
+  assert.equal(header, `2 new replies in the Slack thread ${ROOT_TS} in #dev in the Acme Slack workspace.`);
   assert.ok(file?.includes('/data/deliveries/d0.json'));
   assert.equal(lines.length, 2);
   assert.match(lines[0] ?? '', /^- #dev \| Ann \| https:\/\/acme\.slack\.com\/archives\/C1\/p300\?thread_ts=.* \| older @Bob look$/);
@@ -164,11 +164,11 @@ test('nothing new keeps waiting, moves the wait cursor and writes nothing', asyn
 test('outside the window or inside the gap nothing calls Slack', async () => {
   const slack = withReplies([[reply(10)]]);
   const d = deps(slack);
-  assert.deepEqual(await check(d, { from: '12:00', to: '13:00', timezone: 'UTC' }), { id: 'w1', fired: false });
+  assert.deepEqual(await check(d, { window: '12:00-13:00', timezone: 'UTC' }), { id: 'w1', fired: false });
   assert.deepEqual(await check(d, {}, freshState({ lastPolledAt: NOW - 60_000 })), { id: 'w1', fired: false });
   assert.deepEqual(await check(d, { thread: 'garbage' }), { id: 'w1', fired: false });
   assert.equal(slack.calls.length, 0);
-  assert.equal((await check(d, { from: '09:00', to: '13:00', timezone: 'UTC' })).fired, true);
+  assert.equal((await check(d, { window: '09:00-13:00', timezone: 'UTC' })).fired, true);
 });
 
 test('replies page through the cursor and the cap is flagged', async () => {

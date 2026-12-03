@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { createServer as createNetServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -15,8 +15,7 @@ let host: Server;
 let child: ChildProcess;
 let base = '';
 let dataDir = '';
-let settings: Record<string, string> = {};
-const hostCalls: string[] = [];
+let home = '';
 
 const freePort = (): Promise<number> => new Promise((resolve) => {
   const probe = createNetServer().listen(0, '127.0.0.1', () => {
@@ -31,16 +30,13 @@ const call = async (method: string, path: string, body?: string, auth = `Bearer 
 };
 
 before(async () => {
-  dataDir = mkdtempSync(join(tmpdir(), 'slack-watch-service-'));
-  host = createServer((req, res) => {
-    const chunks: Buffer[] = [];
-    req.on('data', (chunk: Buffer) => chunks.push(chunk));
-    req.on('end', () => {
-      const { method } = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { method: string };
-      hostCalls.push(method);
-      res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ result: method === 'settings.read' ? { settings } : { saved: true } }));
-    });
+  dataDir = realpathSync(mkdtempSync(join(tmpdir(), 'slack-watch-service-')));
+  home = join(dataDir, 'home');
+  mkdirSync(join(home, '.openchamber'), { recursive: true });
+  writeFileSync(join(home, '.openchamber', 'slack-token'), 'xoxp-test-home', { mode: 0o600 });
+  host = createServer((_req, res) => {
+    res.writeHead(500);
+    res.end();
   });
   await new Promise<void>((resolve) => host.listen(0, '127.0.0.1', resolve));
   const port = await freePort();
@@ -48,6 +44,7 @@ before(async () => {
   child = spawn(process.execPath, [ENTRY], {
     env: {
       PATH: process.env.PATH,
+      HOME: home,
       OPENCHAMBER_SERVICE_PORT: String(port),
       OPENCHAMBER_SERVICE_TOKEN: BEARER,
       OPENCHAMBER_SERVICE_DATA_DIR: dataDir,
@@ -70,7 +67,7 @@ after(() => {
 
 const wait = (args: Record<string, unknown>, state: unknown) => ({ id: 'w1', type: 'new-messages', args, state });
 const checkBody = (waits: unknown[]): string => JSON.stringify({ v: 1, requestId: 'r', waits });
-const startBody = (args: Record<string, unknown>): string => JSON.stringify({ v: 1, requestId: 'r', wait: { id: 'w1', type: 'new-messages', args, session: { id: 'ses_1', directory: null } } });
+const startBody = (args: Record<string, unknown>, directory: string | null = null): string => JSON.stringify({ v: 1, requestId: 'r', wait: { id: 'w1', type: 'new-messages', args, session: { id: 'ses_1', directory } } });
 
 const THREAD = 'https://acme.slack.com/archives/C0123ABCD/p1796253686367809?thread_ts=1796224745.009029';
 const threadWait = (args: Record<string, unknown>, state: unknown) => ({ id: 'w2', type: 'thread', args: { thread: THREAD, ...args }, state });
@@ -88,17 +85,25 @@ test('malformed bodies answer 400 and unknown routes 404', async () => {
   assert.equal((await call('POST', '/waits/other', '{}')).status, 404);
 });
 
-test('without a token a start is refused with the place to paste it and the card is flagged', async () => {
-  settings = {};
-  const { status, json } = await call('POST', '/waits/start', startBody({}));
-  assert.equal(status, 200);
-  assert.equal(json.ok, false);
-  assert.match(json.error, /Paste the Slack user token/);
-  assert.ok(hostCalls.includes('status.set'));
+test('a start without a session folder, or without a token file in the session\'s own folders, is refused', async () => {
+  const none = await call('POST', '/waits/start', startBody({}));
+  assert.equal(none.status, 200);
+  assert.equal(none.json.ok, false);
+  assert.match(none.json.error, /no project folder/);
+
+  const project = join(home, 'dev', 'proj');
+  mkdirSync(project, { recursive: true });
+  const missing = await call('POST', '/waits/start', startBody({}, project));
+  assert.equal(missing.json.ok, false);
+  assert.match(missing.json.error, /^No Slack token file found/);
+  assert.ok(missing.json.error.includes(join(project, '.openchamber/slack-token')));
+  assert.ok(!missing.json.error.includes(`${home}/.openchamber`), 'the file in home is never read');
+
+  const atHome = await call('POST', '/waits/start', startBody({}, home));
+  assert.match(atHome.json.error, /home folder/);
 });
 
 test('outside the window or inside the minimum interval a check answers fired:false without calling Slack', async () => {
-  settings = { 'slack-token': 'xoxp-not-a-real-token' };
   const state = { v: 1, lastPolledAt: 0, cursor: Date.now() / 1000 - 60, since: 0, seen: [] };
   const today = new Date().getUTCDay() || 7;
   const tomorrow = (today % 7) + 1;
@@ -108,19 +113,17 @@ test('outside the window or inside the minimum interval a check answers fired:fa
 });
 
 test('a thread wait refuses a bad thread at start, naming what a thread looks like', async () => {
-  settings = { 'slack-token': 'xoxp-not-a-real-token' };
   for (const args of [{}, { thread: 'nonsense' }, { thread: 'https://acme.slack.com/archives/C0123ABCD' }]) {
     const { status, json } = await call('POST', '/waits/start', threadStart(args));
     assert.equal(status, 200);
     assert.equal(json.ok, false);
     assert.match(json.error, /thread must be a Slack message permalink/);
   }
-  const badWindow = await call('POST', '/waits/start', threadStart({ thread: THREAD, from: '09:00' }));
+  const badWindow = await call('POST', '/waits/start', threadStart({ thread: THREAD, window: '09:00' }));
   assert.equal(badWindow.json.ok, false);
 });
 
 test('a thread wait outside its window or inside its gap answers fired:false without calling Slack', async () => {
-  settings = { 'slack-token': 'xoxp-not-a-real-token' };
   const state = { v: 1, lastPolledAt: 0, cursor: Date.now() / 1000 - 60, since: 0, seen: [] };
   const today = new Date().getUTCDay() || 7;
   const tomorrow = (today % 7) + 1;
@@ -134,29 +137,7 @@ test('a thread wait outside its window or inside its gap answers fired:false wit
 });
 
 test('waits of both types in one check are answered in order', async () => {
-  settings = { 'slack-token': 'xoxp-not-a-real-token' };
   const state = { v: 1, lastPolledAt: Date.now(), cursor: Date.now() / 1000 - 60, since: 0, seen: [] };
   const mixed = await call('POST', '/waits/check', checkBody([wait({}, state), threadWait({}, state), { id: 'x', type: 'other', args: {}, state }]));
   assert.deepEqual(mixed.json, { results: [{ id: 'w1', fired: false }, { id: 'w2', fired: false }] });
-});
-
-test('an Aurora wait without the Aurora token is refused at start and names the Aurora setting', async () => {
-  settings = { 'slack-token': 'xoxp-not-a-real-token' };
-  const start = await call('POST', '/waits/start', JSON.stringify({ v: 1, requestId: 'r', wait: { id: 'w5', type: 'aurora-new-messages', args: {}, session: { id: 'ses_1', directory: null } } }));
-  assert.equal(start.status, 200);
-  assert.equal(start.json.ok, false);
-  assert.match(start.json.error, /Paste the Aurora Slack user token/);
-});
-
-test('an Aurora wait outside its window answers fired:false without calling Slack', async () => {
-  settings = { 'slack-token': 'xoxp-not-a-real-token', 'aurora-slack-token': 'xoxp-not-a-real-aurora' };
-  const state = { v: 1, lastPolledAt: 0, cursor: Date.now() / 1000 - 60, since: 0, seen: [] };
-  const today = new Date().getUTCDay() || 7;
-  const tomorrow = (today % 7) + 1;
-  const gated = await call('POST', '/waits/check', JSON.stringify({ v: 1, requestId: 'r', waits: [
-    { id: 'a1', type: 'aurora-new-messages', args: { days: String(tomorrow), timezone: 'UTC' }, state },
-    { id: 'a2', type: 'aurora-thread', args: { thread: THREAD, days: String(tomorrow), timezone: 'UTC' }, state },
-  ] }));
-  assert.equal(gated.status, 200);
-  assert.deepEqual(gated.json, { results: [{ id: 'a1', fired: false }, { id: 'a2', fired: false }] });
 });

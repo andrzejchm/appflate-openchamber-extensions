@@ -5,14 +5,15 @@ import { intervalElapsed, isActive } from './schedule.ts';
 import { SlackError, type Slack } from './slack.ts';
 import type { Store } from './store.ts';
 import { buildSummary, channelHeader, cleanText, mentionedUserIds } from './summary.ts';
-import type { Config, Found, Message, WaitArgs, WaitState, Workspace } from './types.ts';
+import type { TokenLookup } from './token-file.ts';
+import type { Config, Found, Message, TokenRef, WaitArgs, WaitState } from './types.ts';
 
 export const MAX_SEARCH_PAGES = 10;
 const MENTION_LOOKUPS_MAX = 25;
 
 export type Deps = {
-  slack: (workspace: Workspace) => Promise<Slack>;
-  workspace: Workspace;
+  findToken: (directory: string | null, tokenFile: string) => Promise<TokenLookup>;
+  slack: (tokenFile: string) => Promise<Slack>;
   store: Store;
   now: () => number;
   timezone: string;
@@ -29,16 +30,44 @@ export const readState = (raw: unknown): WaitState | null => {
   const state = raw as Partial<WaitState> | null;
   if (state === null || typeof state !== 'object' || state.v !== 1) return null;
   if (typeof state.lastPolledAt !== 'number' || typeof state.cursor !== 'number' || typeof state.since !== 'number' || !Array.isArray(state.seen)) return null;
-  return { v: 1, lastPolledAt: state.lastPolledAt, cursor: state.cursor, since: state.since, seen: state.seen.filter((ts): ts is string => typeof ts === 'string') };
+  const token = readTokenRef(state.token);
+  return { v: 1, lastPolledAt: state.lastPolledAt, cursor: state.cursor, since: state.since, seen: state.seen.filter((ts): ts is string => typeof ts === 'string'), ...(token === null ? {} : { token }) };
 };
 
-export const connect = async (deps: Deps): Promise<{ ok: true; slack: Slack; identity: Identity } | { ok: false; error: string }> => {
+const readTokenRef = (raw: unknown): TokenRef | null => {
+  const ref = raw as Partial<TokenRef> | null;
+  if (ref === null || typeof ref !== 'object') return null;
+  const { file, teamId, userId, team } = ref;
+  return typeof file === 'string' && typeof teamId === 'string' && typeof userId === 'string' && typeof team === 'string' ? { file, teamId, userId, team } : null;
+};
+
+// Finds the token file from the session's own folders and checks the token with auth.test. The state keeps the file's
+// path and whose token it is, never the token.
+export const connect = async (deps: Deps, directory: string | null, tokenFile: string): Promise<{ ok: true; slack: Slack; identity: Identity; token: TokenRef } | { ok: false; error: string }> => {
+  const found = await deps.findToken(directory, tokenFile);
+  if (!found.ok) return found;
   try {
-    const slack = await deps.slack(deps.workspace);
-    return { ok: true, slack, identity: await slack.authTest(AbortSignal.timeout(8000)) };
+    const slack = await deps.slack(found.file);
+    const identity = await slack.authTest(AbortSignal.timeout(8000));
+    return { ok: true, slack, identity, token: { file: found.file, teamId: identity.teamId, userId: identity.userId, team: identity.team.slice(0, 80) } };
   } catch (e) {
-    return { ok: false, error: e instanceof SlackError && e.isAuth ? `Slack refused the token (${e.code}). Replace it in Settings → Extensions → Slack watch.` : (e instanceof Error ? e.message : String(e)) };
+    return { ok: false, error: e instanceof SlackError && e.isAuth ? `Slack refused the token in ${found.file} (${e.code}). Replace it with a valid Slack user token (xoxp-…).` : (e instanceof Error ? e.message : String(e)) };
   }
+};
+
+export type Gate = { ok: true; slack: Slack; identity: Identity; token: TokenRef } | { ok: false; outcome: CheckOutcome };
+
+// A due check reads the token file saved at start. A wait without one, or whose file now holds another user's token,
+// wakes once to say so instead of failing for hours.
+export const reconnect = async (deps: Deps, waitId: string, state: WaitState): Promise<Gate> => {
+  const { token } = state;
+  if (token === undefined) return { ok: false, outcome: { id: waitId, fired: true, summary: 'This Slack wait was started by an older version of Slack watch and has no token file. Start it again.' } };
+  const slack = await deps.slack(token.file);
+  const identity = await slack.authTest();
+  if (identity.teamId !== token.teamId || identity.userId !== token.userId) {
+    return { ok: false, outcome: { id: waitId, fired: true, summary: `The Slack token file ${token.file} now holds the token of another Slack user or workspace than when this wait started. Nothing was checked. Start the wait again.` } };
+  }
+  return { ok: true, slack, identity, token };
 };
 
 // A new wait resumes from the last delivery saved under `key`. That delivery's time is also the last wake, so the
@@ -58,16 +87,16 @@ export const resumeState = (deps: Deps, key: string): WaitState => {
 
 export const idleState = (state: WaitState, now: number): WaitState => {
   const nowSeconds = now / 1000;
-  return fitState({ v: 1, lastPolledAt: now, cursor: nowSeconds, since: state.since, seen: pruneSeen(state.seen, nowSeconds - OVERLAP_SECONDS) });
+  return fitState({ v: 1, lastPolledAt: now, cursor: nowSeconds, since: state.since, seen: pruneSeen(state.seen, nowSeconds - OVERLAP_SECONDS), ...(state.token === undefined ? {} : { token: state.token }) });
 };
 
-export const startWait = async (deps: Deps, args: WaitArgs): Promise<StartResult> => {
+export const startWait = async (deps: Deps, args: WaitArgs, directory: string | null): Promise<StartResult> => {
   const parsed = parseConfig(args, deps.timezone);
   if (!parsed.ok) return parsed;
-  const connected = await connect(deps);
+  const connected = await connect(deps, directory, parsed.config.tokenFile);
   if (!connected.ok) return connected;
-  const { identity } = connected;
-  return { ok: true, state: resumeState(deps, checkpointKey(identity)), label: identity.team.slice(0, 80) };
+  const { identity, token } = connected;
+  return { ok: true, state: { ...resumeState(deps, checkpointKey(identity)), token }, label: token.team };
 };
 
 export const searchSince = async (slack: Slack, floor: number, inChannel?: string): Promise<{ found: Found[]; capped: boolean }> => {
@@ -142,8 +171,9 @@ export const checkWait = async (deps: Deps, wait: { id: string; args: WaitArgs; 
 
   if (!isActive(now, config) || !intervalElapsed(now, state.lastPolledAt, config.minIntervalMs)) return { id: wait.id, fired: false };
 
-  const slack = await deps.slack(deps.workspace);
-  const identity = await slack.authTest();
+  const gate = await reconnect(deps, wait.id, state);
+  if (!gate.ok) return gate.outcome;
+  const { slack, identity, token } = gate;
   const members = await slack.memberConversations();
   const floor = Math.max(state.cursor - OVERLAP_SECONDS, state.since);
   const { found, capped } = await searchSince(slack, floor);
@@ -161,5 +191,5 @@ export const checkWait = async (deps: Deps, wait: { id: string; args: WaitArgs; 
   if (messages.length === 0) return { id: wait.id, fired: false, state: idleState(state, now) };
 
   const file = deliver(deps, { waitId: wait.id, key: checkpointKey(identity), identity, state, messages, capped, now });
-  return { id: wait.id, fired: true, summary: buildSummary(messages, file, channelHeader(messages, capped, deps.workspace.name)) };
+  return { id: wait.id, fired: true, summary: buildSummary(messages, file, channelHeader(messages, capped, token.team)) };
 };

@@ -1,6 +1,6 @@
 // src/service/main.ts
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join as join2 } from "node:path";
 
 // ../../node_modules/@openchamber/sdk/dist/scrollbar-style.js
@@ -83,61 +83,8 @@ var SESSION_EVENTS_IDLE_MS = 10 * 6e4;
 var EVENT_TYPES = new Set(GUEST_SESSION_EVENT_TYPES);
 
 // ../../node_modules/@openchamber/sdk/dist/service-host.js
-var SERVICE_HOST_PATH = "/service/call";
-var OPENCHAMBER_HOST_CALLBACK_URL_ENV = "OPENCHAMBER_HOST_CALLBACK_URL";
-var SERVICE_HOST_TIMEOUT_MS = 3e4;
 var SERVICE_SCHEDULE_IDLE_MS = 10 * 6e4;
 var MENTIONS_IDLE_MS = 10 * 6e4;
-var ServiceHostError = class extends Error {
-  code;
-  status;
-  constructor(message, code, status) {
-    super(message);
-    this.name = "ServiceHostError";
-    this.code = code;
-    this.status = status;
-  }
-};
-var createServiceHost = ({ env }) => {
-  const call = async (method, input) => {
-    const base = env[OPENCHAMBER_HOST_CALLBACK_URL_ENV];
-    const token = env.OPENCHAMBER_SERVICE_TOKEN;
-    if (!base || !token)
-      throw new ServiceHostError("This service was not started by OpenChamber.", "HOST_UNAVAILABLE", 0);
-    let response;
-    try {
-      response = await fetch(`${base.replace(/\/+$/, "")}${SERVICE_HOST_PATH}`, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ method, input }),
-        signal: AbortSignal.timeout(SERVICE_HOST_TIMEOUT_MS)
-      });
-    } catch {
-      throw new ServiceHostError("OpenChamber did not answer.", "HOST_UNAVAILABLE", 0);
-    }
-    const body = await response.json().catch(() => null);
-    if (response.ok && body?.result !== void 0)
-      return body.result;
-    throw new ServiceHostError(body?.error?.message ?? `OpenChamber answered HTTP ${response.status}.`, body?.error?.code ?? "HOST_UNAVAILABLE", response.status);
-  };
-  return {
-    sessions: {
-      start: (input) => call("sessions.start", input),
-      send: (sessionId, prompt) => call("sessions.send", { sessionId, prompt }),
-      retry: (sessionId) => call("sessions.retry", { sessionId }),
-      status: (sessionId) => call("sessions.status", { sessionId }),
-      lastReply: (sessionId) => call("sessions.lastReply", { sessionId }),
-      stop: (sessionId) => call("sessions.stop", { sessionId }),
-      answerPermission: (sessionId, requestId, answer) => call("sessions.answerPermission", { sessionId, requestId, ...answer }),
-      answerForm: (sessionId, formId, values, message) => call("sessions.answerForm", { sessionId, formId, values, ...message === void 0 ? {} : { message } })
-    },
-    setInstructions: (directory, text2) => call("instructions.set", { directory, text: text2 }),
-    emit: (topic, data) => call("panels.emit", { topic, data }),
-    readSettings: () => call("settings.read", {}).then(({ settings }) => settings),
-    needsConfiguration: (message) => call("status.set", { needsConfiguration: message }),
-    setMark: (target, mark) => call("marks.set", { target, mark })
-  };
-};
 
 // ../../node_modules/@openchamber/sdk/dist/waits.js
 var WAITS_WIRE_VERSION = 1;
@@ -543,14 +490,14 @@ var parseConfig = (args, fallbackTimezone) => {
   if (!Number.isFinite(interval) || interval < MIN_INTERVAL_MINUTES || interval > MAX_INTERVAL_MINUTES) {
     return { ok: false, error: `minIntervalMinutes must be between ${MIN_INTERVAL_MINUTES} and ${MAX_INTERVAL_MINUTES}.` };
   }
-  const from = text(args, "from");
-  const to = text(args, "to");
+  const windowText = text(args, "window");
   let window2 = null;
-  if (from !== "" || to !== "") {
-    const fromMin = clock(from);
-    const toMin = clock(to);
-    if (fromMin === null || toMin === null) return { ok: false, error: "from and to must both be given as HH:mm, for example 08:30 and 16:30." };
-    if (fromMin === toMin) return { ok: false, error: "from and to must differ. Leave both out to watch around the clock." };
+  if (windowText !== "") {
+    const parts = /^(\S+?)\s*-\s*(\S+)$/.exec(windowText);
+    const fromMin = parts === null ? null : clock(parts[1] ?? "");
+    const toMin = parts === null ? null : clock(parts[2] ?? "");
+    if (fromMin === null || toMin === null) return { ok: false, error: "window must be HH:mm-HH:mm, for example 08:30-16:30." };
+    if (fromMin === toMin) return { ok: false, error: "window must start and end at different times. Leave it out to watch around the clock." };
     window2 = { fromMin, toMin };
   }
   const daysText = text(args, "days");
@@ -568,7 +515,8 @@ var parseConfig = (args, fallbackTimezone) => {
       timezone,
       ignoreOwn: flag(args, "ignoreOwn"),
       ignoreBots: flag(args, "ignoreBots"),
-      channels
+      channels,
+      tokenFile: text(args, "tokenFile")
     }
   };
 };
@@ -660,15 +608,35 @@ var readState = (raw) => {
   const state = raw;
   if (state === null || typeof state !== "object" || state.v !== 1) return null;
   if (typeof state.lastPolledAt !== "number" || typeof state.cursor !== "number" || typeof state.since !== "number" || !Array.isArray(state.seen)) return null;
-  return { v: 1, lastPolledAt: state.lastPolledAt, cursor: state.cursor, since: state.since, seen: state.seen.filter((ts) => typeof ts === "string") };
+  const token = readTokenRef(state.token);
+  return { v: 1, lastPolledAt: state.lastPolledAt, cursor: state.cursor, since: state.since, seen: state.seen.filter((ts) => typeof ts === "string"), ...token === null ? {} : { token } };
 };
-var connect = async (deps) => {
+var readTokenRef = (raw) => {
+  const ref = raw;
+  if (ref === null || typeof ref !== "object") return null;
+  const { file, teamId, userId, team } = ref;
+  return typeof file === "string" && typeof teamId === "string" && typeof userId === "string" && typeof team === "string" ? { file, teamId, userId, team } : null;
+};
+var connect = async (deps, directory, tokenFile) => {
+  const found = await deps.findToken(directory, tokenFile);
+  if (!found.ok) return found;
   try {
-    const slack = await deps.slack(deps.workspace);
-    return { ok: true, slack, identity: await slack.authTest(AbortSignal.timeout(8e3)) };
+    const slack = await deps.slack(found.file);
+    const identity = await slack.authTest(AbortSignal.timeout(8e3));
+    return { ok: true, slack, identity, token: { file: found.file, teamId: identity.teamId, userId: identity.userId, team: identity.team.slice(0, 80) } };
   } catch (e) {
-    return { ok: false, error: e instanceof SlackError && e.isAuth ? `Slack refused the token (${e.code}). Replace it in Settings \u2192 Extensions \u2192 Slack watch.` : e instanceof Error ? e.message : String(e) };
+    return { ok: false, error: e instanceof SlackError && e.isAuth ? `Slack refused the token in ${found.file} (${e.code}). Replace it with a valid Slack user token (xoxp-\u2026).` : e instanceof Error ? e.message : String(e) };
   }
+};
+var reconnect = async (deps, waitId, state) => {
+  const { token } = state;
+  if (token === void 0) return { ok: false, outcome: { id: waitId, fired: true, summary: "This Slack wait was started by an older version of Slack watch and has no token file. Start it again." } };
+  const slack = await deps.slack(token.file);
+  const identity = await slack.authTest();
+  if (identity.teamId !== token.teamId || identity.userId !== token.userId) {
+    return { ok: false, outcome: { id: waitId, fired: true, summary: `The Slack token file ${token.file} now holds the token of another Slack user or workspace than when this wait started. Nothing was checked. Start the wait again.` } };
+  }
+  return { ok: true, slack, identity, token };
 };
 var resumeState = (deps, key) => {
   const nowSeconds = deps.now() / 1e3;
@@ -684,15 +652,15 @@ var resumeState = (deps, key) => {
 };
 var idleState = (state, now) => {
   const nowSeconds = now / 1e3;
-  return fitState({ v: 1, lastPolledAt: now, cursor: nowSeconds, since: state.since, seen: pruneSeen(state.seen, nowSeconds - OVERLAP_SECONDS) });
+  return fitState({ v: 1, lastPolledAt: now, cursor: nowSeconds, since: state.since, seen: pruneSeen(state.seen, nowSeconds - OVERLAP_SECONDS), ...state.token === void 0 ? {} : { token: state.token } });
 };
-var startWait = async (deps, args) => {
+var startWait = async (deps, args, directory) => {
   const parsed = parseConfig(args, deps.timezone);
   if (!parsed.ok) return parsed;
-  const connected = await connect(deps);
+  const connected = await connect(deps, directory, parsed.config.tokenFile);
   if (!connected.ok) return connected;
-  const { identity } = connected;
-  return { ok: true, state: resumeState(deps, checkpointKey(identity)), label: identity.team.slice(0, 80) };
+  const { identity, token } = connected;
+  return { ok: true, state: { ...resumeState(deps, checkpointKey(identity)), token }, label: token.team };
 };
 var searchSince = async (slack, floor, inChannel) => {
   const afterDay = searchAfterDay(floor);
@@ -751,8 +719,9 @@ var checkWait = async (deps, wait) => {
   const nowSeconds = now / 1e3;
   const state = readState(wait.state) ?? { v: 1, lastPolledAt: 0, cursor: nowSeconds, since: nowSeconds, seen: [] };
   if (!isActive(now, config) || !intervalElapsed(now, state.lastPolledAt, config.minIntervalMs)) return { id: wait.id, fired: false };
-  const slack = await deps.slack(deps.workspace);
-  const identity = await slack.authTest();
+  const gate = await reconnect(deps, wait.id, state);
+  if (!gate.ok) return gate.outcome;
+  const { slack, identity, token } = gate;
   const members = await slack.memberConversations();
   const floor = Math.max(state.cursor - OVERLAP_SECONDS, state.since);
   const { found, capped } = await searchSince(slack, floor);
@@ -768,7 +737,7 @@ var checkWait = async (deps, wait) => {
   const messages = await describe(slack, config, identity.userId, locate, fresh);
   if (messages.length === 0) return { id: wait.id, fired: false, state: idleState(state, now) };
   const file = deliver(deps, { waitId: wait.id, key: checkpointKey(identity), identity, state, messages, capped, now });
-  return { id: wait.id, fired: true, summary: buildSummary(messages, file, channelHeader(messages, capped, deps.workspace.name)) };
+  return { id: wait.id, fired: true, summary: buildSummary(messages, file, channelHeader(messages, capped, token.team)) };
 };
 
 // src/service/thread-watch.ts
@@ -800,20 +769,20 @@ var threadSince = async (slack, ref, floor) => {
   }
   return searchThread(slack, ref, floor);
 };
-var startThread = async (deps, args) => {
+var startThread = async (deps, args, directory) => {
   const parsed = parseThreadConfig(args, deps.timezone);
   if (!parsed.ok) return parsed;
   const { thread } = parsed.config;
-  const connected = await connect(deps);
+  const connected = await connect(deps, directory, parsed.config.tokenFile);
   if (!connected.ok) return connected;
-  const { slack, identity } = connected;
+  const { slack, identity, token } = connected;
   try {
     await slack.repliesPage(thread, { limit: 1 }, AbortSignal.timeout(8e3));
   } catch (e) {
     if (!(e instanceof SlackError)) return { ok: false, error: e instanceof Error ? e.message : String(e) };
     if (e.code !== "missing_scope") return { ok: false, error: `Slack could not read that thread (${e.code}). Check the permalink and that the token's owner can see the conversation.` };
   }
-  return { ok: true, state: resumeState(deps, threadKey(identity, thread)), label: `Thread ${thread.channelId} ${thread.threadTs}` };
+  return { ok: true, state: { ...resumeState(deps, threadKey(identity, thread)), token }, label: `Thread ${thread.channelId} ${thread.threadTs}` };
 };
 var checkThread = async (deps, wait) => {
   const parsed = parseThreadConfig(wait.args, deps.timezone);
@@ -824,8 +793,9 @@ var checkThread = async (deps, wait) => {
   const nowSeconds = now / 1e3;
   const state = readState(wait.state) ?? { v: 1, lastPolledAt: 0, cursor: nowSeconds, since: nowSeconds, seen: [] };
   if (!isActive(now, config) || !intervalElapsed(now, state.lastPolledAt, config.minIntervalMs)) return { id: wait.id, fired: false };
-  const slack = await deps.slack(deps.workspace);
-  const identity = await slack.authTest();
+  const gate = await reconnect(deps, wait.id, state);
+  if (!gate.ok) return gate.outcome;
+  const { slack, identity, token } = gate;
   const floor = Math.max(state.cursor - OVERLAP_SECONDS, state.since);
   const { found, capped } = await threadSince(slack, ref, floor);
   const fresh = freshMessages(found, floor, new Set(state.seen));
@@ -846,7 +816,7 @@ var checkThread = async (deps, wait) => {
     if (parent !== void 0) messages.unshift({ ...parent, parent: true });
   }
   const file = deliver(deps, { waitId: wait.id, key: threadKey(identity, ref), identity, state, messages, capped, now, extra: { thread: { channelId: ref.channelId, threadTs: ref.threadTs } } });
-  return { id: wait.id, fired: true, summary: buildSummary(messages, file, threadHeader(messages, ref.threadTs, capped, deps.workspace.name)) };
+  return { id: wait.id, fired: true, summary: buildSummary(messages, file, threadHeader(messages, ref.threadTs, capped, token.team)) };
 };
 var rootMessage = async (deps, slack, ref) => {
   try {
@@ -858,17 +828,10 @@ var rootMessage = async (deps, slack, ref) => {
   }
 };
 
-// src/service/workspace.ts
-var STIKKY = { id: "stikky", name: "Stikky", tokenSetting: "slack-token", tokenLabel: "Slack user token" };
-var AURORA = { id: "aurora", name: "Aurora", tokenSetting: "aurora-slack-token", tokenLabel: "Aurora Slack user token" };
-var needsToken = (workspace) => `Paste the ${workspace.tokenLabel} (xoxp-\u2026) in the ${workspace.tokenLabel} setting.`;
-
 // src/service/app.ts
 var ROUTES = {
-  "new-messages": { kind: "channel", workspace: STIKKY },
-  thread: { kind: "thread", workspace: STIKKY },
-  "aurora-new-messages": { kind: "channel", workspace: AURORA },
-  "aurora-thread": { kind: "thread", workspace: AURORA }
+  "new-messages": "channel",
+  thread: "thread"
 };
 var routeOf = (type) => Object.hasOwn(ROUTES, type) ? ROUTES[type] : void 0;
 var failure = (e) => {
@@ -883,8 +846,9 @@ var createApp = (deps) => ({
       if (request === null) return [400, { message: "Not a wait start request" }];
       const route = routeOf(request.wait.type);
       if (route === void 0) return [200, { ok: false, error: `Unknown wait type ${request.wait.type}` }];
-      const scoped = { ...deps, workspace: route.workspace };
-      return [200, route.kind === "channel" ? await startWait(scoped, request.wait.args) : await startThread(scoped, request.wait.args)];
+      const { args, session } = request.wait;
+      const directory = session?.directory ?? null;
+      return [200, route === "channel" ? await startWait(deps, args, directory) : await startThread(deps, args, directory)];
     }
     if (method === "POST" && path === "/waits/check") {
       const request = readWaitCheckRequest(body);
@@ -894,8 +858,7 @@ var createApp = (deps) => ({
         for (const wait of request.waits) {
           const route = routeOf(wait.type);
           if (route === void 0) continue;
-          const scoped = { ...deps, workspace: route.workspace };
-          results.push(route.kind === "channel" ? await checkWait(scoped, wait) : await checkThread(scoped, wait));
+          results.push(route === "channel" ? await checkWait(deps, wait) : await checkThread(deps, wait));
         }
       } catch (e) {
         deps.log(`slack-watch: check failed: ${e instanceof Error ? e.message : String(e)}`);
@@ -958,40 +921,113 @@ var createStore = (dir, log2 = () => {
   };
 };
 
+// src/service/token-file.ts
+import { execFile } from "node:child_process";
+import { lstat, readFile, realpath, stat } from "node:fs/promises";
+import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
+var DEFAULT_TOKEN_FILE = ".openchamber/slack-token";
+var GIT_TIMEOUT_MS = 3e3;
+var TOKEN_FILE_MAX_BYTES = 4096;
+var gitInfo = (directory) => new Promise((done) => {
+  execFile("git", ["-C", directory, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"], { timeout: GIT_TIMEOUT_MS, encoding: "utf8" }, (error, stdout) => {
+    const [toplevel = "", commonDir = ""] = error === null ? stdout.trim().split("\n") : [];
+    done(toplevel !== "" && commonDir !== "" ? { toplevel, commonDir } : null);
+  });
+});
+var isInside = (path, root) => {
+  const rel = relative(root, path);
+  return rel === "" || !rel.startsWith(`..${sep}`) && rel !== ".." && !isAbsolute(rel);
+};
+var realOrNull = async (path) => {
+  try {
+    return await realpath(path);
+  } catch {
+    return null;
+  }
+};
+var ancestry = (directory, home, toplevel = null) => {
+  const stop = isInside(directory, home) ? home : toplevel !== null && isInside(directory, toplevel) ? dirname(toplevel) : dirname(directory);
+  const chain = [];
+  for (let dir = directory; dir !== stop && isInside(dir, stop) && dir !== dirname(dir); dir = dirname(dir)) chain.push(dir);
+  return chain.filter((dir) => !isInside(home, dir));
+};
+var allowedRoots = async (directory, home, git) => {
+  const realDir = await realOrNull(directory);
+  if (realDir === null) return [];
+  const realHome = await realOrNull(home) ?? resolve(home);
+  const info = await git(realDir);
+  const toplevel = info === null ? null : await realOrNull(info.toplevel);
+  const roots = ancestry(realDir, realHome, toplevel);
+  const main = info === null || basename(info.commonDir) !== ".git" ? null : await realOrNull(dirname(info.commonDir));
+  if (main !== null) {
+    for (const dir of ancestry(main, realHome, main)) if (!roots.includes(dir)) roots.push(dir);
+  }
+  return roots;
+};
+var isFile = async (path) => {
+  try {
+    return (await stat(path)).isFile();
+  } catch {
+    return false;
+  }
+};
+var findTokenFile = async (directory, tokenFile, home, git = gitInfo) => {
+  if (directory === null || directory === "") return { ok: false, error: "This session has no project folder, so there is no Slack token file to read. Start the wait from a session that works in a project." };
+  const roots = await allowedRoots(directory, home, git);
+  if (roots.length === 0) return { ok: false, error: "The session folder is your home folder or cannot be read, so no Slack token file is looked up there. Start the wait from a session in a project folder." };
+  const name = tokenFile.trim() || DEFAULT_TOKEN_FILE;
+  const absolute = isAbsolute(name) ? (await realOrNull(dirname(name)) ?? dirname(resolve(name))) + sep + basename(name) : null;
+  const candidates = [...new Set(absolute !== null ? [absolute] : roots.map((root) => resolve(root, name)))].filter((candidate) => roots.some((root) => isInside(candidate, root)));
+  if (candidates.length === 0) return { ok: false, error: `tokenFile ${name} is outside this session's project folders. Give a path inside ${roots[0]} or one of its parents below your home folder.` };
+  for (const candidate of candidates) {
+    if (!await isFile(candidate)) continue;
+    const real = await realOrNull(candidate);
+    if (real === null || !roots.some((root) => isInside(real, root))) {
+      return { ok: false, error: `The Slack token file ${candidate} points outside this session's project folders. Put the token in a plain file there instead of a link.` };
+    }
+    return { ok: true, file: real };
+  }
+  return { ok: false, error: `No Slack token file found. Looked for: ${candidates.join(", ")}. Put the Slack user token (xoxp-\u2026) alone in ${resolve(roots[0] ?? "", name)} (chmod 600, gitignored).` };
+};
+var readTokenFile = async (file, known) => {
+  const info = await lstat(file).catch(() => null);
+  if (info === null) throw new Error(`The Slack token file ${file} is gone. Put the token back or start a new wait.`);
+  if (!info.isFile()) throw new Error(`The Slack token file ${file} is no longer a plain file.`);
+  if (info.size > TOKEN_FILE_MAX_BYTES) throw new Error(`The Slack token file ${file} is too big to hold only a token.`);
+  if (known !== void 0 && known.mtimeMs === info.mtimeMs) return known;
+  const token = (await readFile(file, "utf8")).trim();
+  if (token === "" || /\s/.test(token)) throw new Error(`The Slack token file ${file} must hold only the Slack user token.`);
+  return { token, mtimeMs: info.mtimeMs };
+};
+
 // src/service/main.ts
 var PORT = Number(process.env.OPENCHAMBER_SERVICE_PORT);
 var TOKEN = process.env.OPENCHAMBER_SERVICE_TOKEN ?? "";
 var DATA_DIR = process.env.OPENCHAMBER_SERVICE_DATA_DIR ?? join2(tmpdir(), "openchamber-slack-watch");
 var BODY_MAX = 512 * 1024;
-var host = createServiceHost({ env: process.env });
 var log = (line) => console.error(line);
 var store = createStore(DATA_DIR, log);
 var clients = /* @__PURE__ */ new Map();
-var flagged = null;
-var readToken = async (workspace) => {
-  try {
-    return ((await host.readSettings())[workspace.tokenSetting] ?? "").trim();
-  } catch (e) {
-    log(`slack-watch: cannot read settings: ${e instanceof Error ? e.message : String(e)}`);
-    return clients.get(workspace.id)?.token ?? "";
+var slackFor = async (file) => {
+  const cached = clients.get(file);
+  const { token, mtimeMs } = await readTokenFile(file, cached);
+  if (cached !== void 0 && cached.token === token) {
+    cached.mtimeMs = mtimeMs;
+    return cached.slack;
   }
-};
-var currentSlack = async (workspace) => {
-  const token = await readToken(workspace);
-  const missing = token === "";
-  if (workspace.id === STIKKY.id && flagged !== missing) {
-    flagged = missing;
-    await host.needsConfiguration(missing ? needsToken(workspace) : null).catch(() => void 0);
-  }
-  if (missing) throw new Error(needsToken(workspace));
-  const cached = clients.get(workspace.id);
-  if (cached !== void 0 && cached.token === token) return cached.slack;
   const slack = createSlack({ token, fetch });
-  clients.set(workspace.id, { token, slack });
+  clients.set(file, { mtimeMs, token, slack });
   return slack;
 };
-var app = createApp({ slack: currentSlack, workspace: STIKKY, store, now: Date.now, timezone: systemTimezone(), log });
-var readBody = (req) => new Promise((resolve, reject) => {
+var app = createApp({
+  findToken: (directory, tokenFile) => findTokenFile(directory, tokenFile, homedir()),
+  slack: slackFor,
+  store,
+  now: Date.now,
+  timezone: systemTimezone(),
+  log
+});
+var readBody = (req) => new Promise((resolve2, reject) => {
   const chunks = [];
   let size = 0;
   req.on("data", (chunk) => {
@@ -999,7 +1035,7 @@ var readBody = (req) => new Promise((resolve, reject) => {
     if (size > BODY_MAX) reject(new Error("Body too large"));
     else chunks.push(chunk);
   });
-  req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+  req.on("end", () => resolve2(Buffer.concat(chunks).toString("utf8")));
   req.on("error", reject);
 });
 var send = (res, status, body) => {

@@ -7,7 +7,7 @@ Extensions for [OpenChamber](https://github.com/openchamber/openchamber), built 
 | Package | What it does | Needs |
 |---|---|---|
 | [`packages/beads`](packages/beads) | Board of [beads](https://github.com/gastownhall/beads) (`bd`) issues across your projects, with links to the sessions that hold them | OpenChamber 2.8.0+, `bd` on the `PATH` |
-| [`packages/slack-watch`](packages/slack-watch) | Waits that sleep an agent session until new Slack messages (or new replies in one thread) arrive in the Stikky or Aurora workspace, then wake it with the list | OpenChamber 2.8.0+, a Slack user token per workspace with read scopes |
+| [`packages/slack-watch`](packages/slack-watch) | Waits that sleep an agent session until new Slack messages (or new replies in one thread) arrive, then wake it with the list | OpenChamber 2.8.0+, a Slack user token with read scopes in the project's `.openchamber/slack-token` |
 
 ## Install
 

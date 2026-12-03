@@ -7,20 +7,26 @@ import { intervalElapsed, isActive } from '../src/service/schedule.ts';
 test('defaults: every day, around the clock, own and bot messages ignored, 2 minutes', () => {
   const parsed = parseConfig({}, 'Europe/Warsaw');
   assert.ok(parsed.ok);
-  assert.deepEqual(parsed.config, { minIntervalMs: 120_000, window: null, days: null, timezone: 'Europe/Warsaw', ignoreOwn: true, ignoreBots: true, channels: [] });
+  assert.deepEqual(parsed.config, { minIntervalMs: 120_000, window: null, days: null, timezone: 'Europe/Warsaw', ignoreOwn: true, ignoreBots: true, channels: [], tokenFile: '' });
 });
 
 test('reads every argument', () => {
-  const parsed = parseConfig({ minIntervalMinutes: 5, from: '8:30', to: '16:30', days: '1-5', timezone: 'Europe/Warsaw', ignoreOwn: false, ignoreBots: false, channels: '#Dev, C0123ABCD ,' }, 'UTC');
+  const parsed = parseConfig({ minIntervalMinutes: 5, window: '8:30-16:30', days: '1-5', timezone: 'Europe/Warsaw', ignoreOwn: false, ignoreBots: false, channels: '#Dev, C0123ABCD ,', tokenFile: ' secrets/slack ' }, 'UTC');
   assert.ok(parsed.ok);
-  assert.deepEqual(parsed.config, { minIntervalMs: 300_000, window: { fromMin: 510, toMin: 990 }, days: [1, 2, 3, 4, 5], timezone: 'Europe/Warsaw', ignoreOwn: false, ignoreBots: false, channels: ['dev', 'c0123abcd'] });
+  assert.deepEqual(parsed.config, { minIntervalMs: 300_000, window: { fromMin: 510, toMin: 990 }, days: [1, 2, 3, 4, 5], timezone: 'Europe/Warsaw', ignoreOwn: false, ignoreBots: false, channels: ['dev', 'c0123abcd'], tokenFile: 'secrets/slack' });
 });
 
 test('refuses bad arguments with a sentence the agent can act on', () => {
-  for (const args of [{ minIntervalMinutes: 0 } as WaitArgs, { from: '08:30' }, { from: '25:00', to: '10:00' }, { from: '09:00', to: '09:00' }, { days: '0-9' }, { days: '5-1' }, { timezone: 'Mars/Base' }]) {
+  for (const args of [{ minIntervalMinutes: 0 } as WaitArgs, { window: '08:30' }, { window: '08:30-' }, { window: '25:00-10:00' }, { window: '09:00-09:00' }, { window: '9-17' }, { days: '0-9' }, { days: '5-1' }, { timezone: 'Mars/Base' }]) {
     const parsed = parseConfig(args, 'UTC');
     assert.equal(parsed.ok, false, JSON.stringify(args));
   }
+});
+
+test('a window can run past midnight and allows spaces around the dash', () => {
+  const parsed = parseConfig({ window: '22:00 - 06:00' }, 'UTC');
+  assert.ok(parsed.ok);
+  assert.deepEqual(parsed.config.window, { fromMin: 1320, toMin: 360 });
 });
 
 test('parses ISO weekday ranges and lists', () => {

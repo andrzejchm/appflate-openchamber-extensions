@@ -1,32 +1,15 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createApp } from '../src/service/app.ts';
 import { createStore, DELIVERIES_KEPT } from '../src/service/store.ts';
-import type { Workspace } from '../src/service/types.ts';
-import { AURORA, needsToken } from '../src/service/workspace.ts';
-import { deps, fakeSlack, match, memoryStore, nowSeconds, reply, rootMatch, ROOT_TS, THREAD, type FakeSlack } from './helpers.ts';
+import { findTokenFile } from '../src/service/token-file.ts';
+import { deps, fakeSlack, match, nowSeconds, reply, rootMatch, ROOT_TS, THREAD, TOKEN_REF } from './helpers.ts';
 
 const start = (over: Record<string, unknown> = {}): string => JSON.stringify({ v: 1, requestId: 'r1', wait: { id: 'w1', type: 'new-messages', args: {}, session: { id: 'ses_1', directory: '/x' }, ...over } });
 const checkBody = (waits: unknown[]): string => JSON.stringify({ v: 1, requestId: 'r2', waits });
-
-const auroraSlack = (pages: ReturnType<typeof match>[][]): FakeSlack => {
-  const slack = fakeSlack(pages);
-  slack.authTest = async () => ({ userId: 'U1', teamId: 'T9', team: 'Aurora', url: 'https://aurora.slack.com' });
-  return slack;
-};
-
-// Aurora is unset when `aurora` is null, the way the service sees a missing settings value.
-const bothWorkspaces = (stikky: FakeSlack, aurora: FakeSlack | null, store = memoryStore()) => ({
-  ...deps(stikky, store),
-  slack: async (workspace: Workspace) => {
-    if (workspace.id !== AURORA.id) return stikky;
-    if (aurora === null) throw new Error(needsToken(AURORA));
-    return aurora;
-  },
-});
 
 test('health answers 200', async () => {
   assert.deepEqual(await createApp(deps(fakeSlack([]))).handle('GET', '/health', ''), [200, { ok: true }]);
@@ -47,7 +30,7 @@ test('start takes a good wait with a label and refuses a bad argument and an unk
   assert.equal(status, 200);
   assert.equal((body as { ok: boolean }).ok, true);
   assert.equal((body as { label: string }).label, 'Acme');
-  const [, bad] = await app.handle('POST', '/waits/start', start({ args: { from: '09:00' } }));
+  const [, bad] = await app.handle('POST', '/waits/start', start({ args: { window: '09:00' } }));
   assert.equal((bad as { ok: boolean }).ok, false);
   const [, unknown] = await app.handle('POST', '/waits/start', start({ type: 'other' }));
   assert.equal((unknown as { ok: boolean }).ok, false);
@@ -56,9 +39,9 @@ test('start takes a good wait with a label and refuses a bad argument and an unk
 test('check answers per wait: gated, fired, and a failed Slack call is a 502 or 429', async () => {
   const slack = fakeSlack([[match(10)]]);
   const app = createApp(deps(slack));
-  const state = { v: 1, lastPolledAt: 0, cursor: nowSeconds - 60, since: 0, seen: [] };
+  const state = { v: 1, lastPolledAt: 0, cursor: nowSeconds - 60, since: 0, seen: [], token: TOKEN_REF };
   const [status, body] = await app.handle('POST', '/waits/check', checkBody([
-    { id: 'gated', type: 'new-messages', args: { from: '12:00', to: '13:00', timezone: 'UTC' }, state },
+    { id: 'gated', type: 'new-messages', args: { window: '12:00-13:00', timezone: 'UTC' }, state },
     { id: 'fires', type: 'new-messages', args: {}, state },
   ]));
   assert.equal(status, 200);
@@ -73,7 +56,7 @@ test('check answers per wait: gated, fired, and a failed Slack call is a 502 or 
   assert.match((failBody as { message: string }).message, /invalid_auth/);
 });
 
-const threadStart = (args: Record<string, unknown>): string => JSON.stringify({ v: 1, requestId: 'r1', wait: { id: 'w2', type: 'thread', args, session: { id: 'ses_1', directory: '/x' } } });
+const threadStart = (args: Record<string, unknown>, directory: string | null = '/x'): string => JSON.stringify({ v: 1, requestId: 'r1', wait: { id: 'w2', type: 'thread', args, session: { id: 'ses_1', directory } } });
 
 test('start takes a thread wait and refuses a bad thread or window', async () => {
   const app = createApp(deps(fakeSlack([], undefined, { root: rootMatch() })));
@@ -86,44 +69,46 @@ test('start takes a thread wait and refuses a bad thread or window', async () =>
   assert.match((bad as { error: string }).error, /thread must be a Slack message permalink/);
   const [, missing] = await app.handle('POST', '/waits/start', threadStart({}));
   assert.equal((missing as { ok: boolean }).ok, false);
-  const [, window] = await app.handle('POST', '/waits/start', threadStart({ thread: THREAD, to: '10:00' }));
+  const [, window] = await app.handle('POST', '/waits/start', threadStart({ thread: THREAD, window: '10:00' }));
   assert.equal((window as { ok: boolean }).ok, false);
 });
 
-test('an Aurora wait checks only the Aurora token, names Aurora and keeps its checkpoint under its own team', async () => {
-  const stikky = fakeSlack([[match(10)]]);
-  const aurora = auroraSlack([[match(20)]]);
-  const store = memoryStore();
-  const state = { v: 1, lastPolledAt: 0, cursor: nowSeconds - 60, since: 0, seen: [] };
-  const [, body] = await createApp(bothWorkspaces(stikky, aurora, store)).handle('POST', '/waits/check', checkBody([{ id: 'a', type: 'aurora-new-messages', args: {}, state }]));
-  const [result] = (body as { results: Array<{ fired: boolean; summary?: string }> }).results;
-  assert.equal(result?.fired, true);
-  assert.match(result?.summary?.split('\n')[0] ?? '', /^1 new Slack message in 1 conversation \(.*\) in the Aurora Slack workspace\.$/);
-  assert.deepEqual(stikky.calls, []);
-  assert.deepEqual([...store.checkpoints.keys()], ['T9:U1']);
-});
+test('start finds the token file from the host-given session folder and refuses a session without one', async () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'slack-watch-app-')));
+  try {
+    const home = join(base, 'home');
+    const project = join(home, 'proj');
+    mkdirSync(join(project, '.openchamber'), { recursive: true });
+    mkdirSync(join(project, 'src'));
+    mkdirSync(join(home, 'elsewhere'));
+    writeFileSync(join(project, '.openchamber', 'slack-token'), 'xoxp-test-app\n', { mode: 0o600 });
+    const files: string[] = [];
+    const slack = fakeSlack([]);
+    const app = createApp({ ...deps(slack), findToken: (directory, tokenFile) => findTokenFile(directory, tokenFile, home, async () => null), slack: async (file) => { files.push(file); return slack; } });
+    const session = (directory: string | null) => ({ id: 'ses_1', directory });
 
-test('an Aurora thread wait refuses to start without the Aurora token, with the place to paste it', async () => {
-  const app = createApp(bothWorkspaces(fakeSlack([]), null));
-  const [, body] = await app.handle('POST', '/waits/start', JSON.stringify({ v: 1, requestId: 'r1', wait: { id: 'w3', type: 'aurora-thread', args: { thread: THREAD }, session: { id: 'ses_1', directory: '/x' } } }));
-  assert.equal((body as { ok: boolean }).ok, false);
-  assert.match((body as { error: string }).error, /Paste the Aurora Slack user token \(xoxp-…\) in the Aurora Slack user token setting\./);
-});
+    const [, found] = await app.handle('POST', '/waits/start', start({ args: { window: '08:30-16:30' }, session: session(join(project, 'src')) }));
+    assert.equal((found as { ok: boolean }).ok, true);
+    assert.deepEqual((found as { state: { token: unknown } }).state.token, { file: join(project, '.openchamber', 'slack-token'), teamId: 'T1', userId: 'U1', team: 'Acme' });
+    assert.ok(!JSON.stringify(found).includes('xoxp'), 'the token never leaves the service');
 
-test('an Aurora channel wait started with the Aurora token is labelled with its team', async () => {
-  const app = createApp(bothWorkspaces(fakeSlack([]), auroraSlack([])));
-  const [, body] = await app.handle('POST', '/waits/start', JSON.stringify({ v: 1, requestId: 'r1', wait: { id: 'w4', type: 'aurora-new-messages', args: {}, session: { id: 'ses_1', directory: '/x' } } }));
-  assert.equal((body as { ok: boolean }).ok, true);
-  assert.equal((body as { label: string }).label, 'Aurora');
+    const [, none] = await app.handle('POST', '/waits/start', threadStart({ thread: THREAD }, null));
+    assert.match((none as { error: string }).error, /no project folder/);
+    const [, missing] = await app.handle('POST', '/waits/start', start({ session: session(join(home, 'elsewhere')) }));
+    assert.match((missing as { error: string }).error, /^No Slack token file found/);
+    assert.deepEqual(files, [join(project, '.openchamber', 'slack-token')]);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
 });
 
 test('check answers thread waits: gated, fired, and a failed Slack call is a 502', async () => {
   const slack = fakeSlack([], undefined, { root: rootMatch(), pages: [[reply(10)]] });
   const app = createApp(deps(slack));
-  const state = { v: 1, lastPolledAt: 0, cursor: nowSeconds - 60, since: 0, seen: [] };
+  const state = { v: 1, lastPolledAt: 0, cursor: nowSeconds - 60, since: 0, seen: [], token: TOKEN_REF };
   const thread = (id: string, args: Record<string, unknown>) => ({ id, type: 'thread', args: { thread: THREAD, ...args }, state });
   const [status, body] = await app.handle('POST', '/waits/check', checkBody([
-    thread('gated', { from: '12:00', to: '13:00', timezone: 'UTC' }),
+    thread('gated', { window: '12:00-13:00', timezone: 'UTC' }),
     thread('fires', {}),
   ]));
   assert.equal(status, 200);

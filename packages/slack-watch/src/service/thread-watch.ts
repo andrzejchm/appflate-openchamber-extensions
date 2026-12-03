@@ -5,7 +5,7 @@ import { intervalElapsed, isActive } from './schedule.ts';
 import { SlackError, type Slack } from './slack.ts';
 import { buildSummary, threadHeader } from './summary.ts';
 import { permalinkThreadTs } from './thread.ts';
-import { connect, deliver, describe, idleState, readState, resumeState, searchSince, type CheckOutcome, type Deps, type Identity, type Located, type StartResult } from './watch.ts';
+import { connect, deliver, describe, idleState, readState, reconnect, resumeState, searchSince, type CheckOutcome, type Deps, type Identity, type Located, type StartResult } from './watch.ts';
 import type { Conversation, Found, Message, ThreadRef, WaitArgs } from './types.ts';
 
 export const MAX_REPLY_PAGES = 10;
@@ -42,20 +42,20 @@ export const threadSince = async (slack: Slack, ref: ThreadRef, floor: number): 
   return searchThread(slack, ref, floor);
 };
 
-export const startThread = async (deps: Deps, args: WaitArgs): Promise<StartResult> => {
+export const startThread = async (deps: Deps, args: WaitArgs, directory: string | null): Promise<StartResult> => {
   const parsed = parseThreadConfig(args, deps.timezone);
   if (!parsed.ok) return parsed;
   const { thread } = parsed.config;
-  const connected = await connect(deps);
+  const connected = await connect(deps, directory, parsed.config.tokenFile);
   if (!connected.ok) return connected;
-  const { slack, identity } = connected;
+  const { slack, identity, token } = connected;
   try {
     await slack.repliesPage(thread, { limit: 1 }, AbortSignal.timeout(8000));
   } catch (e) {
     if (!(e instanceof SlackError)) return { ok: false, error: e instanceof Error ? e.message : String(e) };
     if (e.code !== 'missing_scope') return { ok: false, error: `Slack could not read that thread (${e.code}). Check the permalink and that the token's owner can see the conversation.` };
   }
-  return { ok: true, state: resumeState(deps, threadKey(identity, thread)), label: `Thread ${thread.channelId} ${thread.threadTs}` };
+  return { ok: true, state: { ...resumeState(deps, threadKey(identity, thread)), token }, label: `Thread ${thread.channelId} ${thread.threadTs}` };
 };
 
 export const checkThread = async (deps: Deps, wait: { id: string; args: WaitArgs; state: unknown }): Promise<CheckOutcome> => {
@@ -69,8 +69,9 @@ export const checkThread = async (deps: Deps, wait: { id: string; args: WaitArgs
 
   if (!isActive(now, config) || !intervalElapsed(now, state.lastPolledAt, config.minIntervalMs)) return { id: wait.id, fired: false };
 
-  const slack = await deps.slack(deps.workspace);
-  const identity = await slack.authTest();
+  const gate = await reconnect(deps, wait.id, state);
+  if (!gate.ok) return gate.outcome;
+  const { slack, identity, token } = gate;
   const floor = Math.max(state.cursor - OVERLAP_SECONDS, state.since);
   const { found, capped } = await threadSince(slack, ref, floor);
   const fresh = freshMessages(found, floor, new Set(state.seen));
@@ -95,7 +96,7 @@ export const checkThread = async (deps: Deps, wait: { id: string; args: WaitArgs
   }
 
   const file = deliver(deps, { waitId: wait.id, key: threadKey(identity, ref), identity, state, messages, capped, now, extra: { thread: { channelId: ref.channelId, threadTs: ref.threadTs } } });
-  return { id: wait.id, fired: true, summary: buildSummary(messages, file, threadHeader(messages, ref.threadTs, capped, deps.workspace.name)) };
+  return { id: wait.id, fired: true, summary: buildSummary(messages, file, threadHeader(messages, ref.threadTs, capped, token.team)) };
 };
 
 // The root is context only, so a failure to read it must not stop the replies from being delivered.

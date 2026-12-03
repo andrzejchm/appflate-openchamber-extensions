@@ -1,7 +1,7 @@
 {
   "name": "openchamber-slack-watch",
-  "version": "0.3.0",
-  "description": "OpenChamber waits that wake an agent session on new Slack messages or on new replies in a thread, in the Stikky and Aurora workspaces",
+  "version": "0.4.0",
+  "description": "OpenChamber waits that wake an agent session on new Slack messages or on new replies in a thread, reading the Slack token from a file in the session's project",
   "private": true,
   "license": "MIT",
   "type": "module",
@@ -21,51 +21,24 @@
     "name": "Slack watch",
     "icon": "slack",
     "contributes": {
-      "background": {
-        "entry": "background/index.html"
-      },
       "service": {
         "entry": "service/main.js",
         "runtime": "host"
-      },
-      "integration": {
-        "name": "Slack",
-        "description": "Lets agents wait for new Slack messages in the Stikky and Aurora workspaces. Paste each workspace's Slack user token into its setting below; the Connect token field is not used.",
-        "token": {
-          "apiOrigin": "https://slack.com",
-          "scheme": "bearer"
-        },
-        "settings": [
-          {
-            "id": "slack-token",
-            "label": "Slack user token (xoxp-…)",
-            "secret": true
-          },
-          {
-            "id": "aurora-slack-token",
-            "label": "Aurora Slack user token (xoxp-…)",
-            "secret": true
-          }
-        ]
       },
       "waits": [
         {
           "id": "new-messages",
           "title": "New Slack messages",
-          "description": "Wakes this session when new Slack messages arrive for the user (channels, DMs, group DMs). The wake lists every new message and the path of a JSON file with the full texts.",
+          "description": "Wakes this session when new Slack messages arrive for the token's owner (channels, DMs, group DMs). The wake lists every new message and the path of a JSON file with the full texts.",
           "interval": 30000,
           "params": {
             "minIntervalMinutes": {
               "type": "number",
               "description": "At most one wake per this many minutes, also when you start a new wait right after a wake. Also the fewest minutes between Slack checks. Default 2, minimum 0.5."
             },
-            "from": {
+            "window": {
               "type": "string",
-              "description": "Start of the active window as HH:mm (24 hour clock), for example 08:30. Give together with to. Outside the window nothing is checked and messages wait until it opens."
-            },
-            "to": {
-              "type": "string",
-              "description": "End of the active window as HH:mm, for example 16:30. Give together with from. A to earlier than from means a window that runs past midnight."
+              "description": "Active window as HH:mm-HH:mm (24 hour clock), for example 08:30-16:30. An end earlier than the start runs past midnight. Outside the window nothing is checked and messages wait until it opens."
             },
             "days": {
               "type": "string",
@@ -73,7 +46,7 @@
             },
             "timezone": {
               "type": "string",
-              "description": "IANA timezone for from, to and days, for example Europe/Warsaw. Default is the timezone of the machine OpenChamber runs on."
+              "description": "IANA timezone for window and days, for example Europe/Warsaw. Default is the timezone of the machine OpenChamber runs on."
             },
             "ignoreOwn": {
               "type": "boolean",
@@ -86,6 +59,10 @@
             "channels": {
               "type": "string",
               "description": "Comma separated channel names or ids to watch, for example dev,C0123ABCD. Empty means every conversation the user is in, DMs and group DMs included."
+            },
+            "tokenFile": {
+              "type": "string",
+              "description": "Path of a plain file holding only the Slack user token. Default .openchamber/slack-token, looked up in the session folder, its parents and the main checkout of its git worktree."
             }
           }
         },
@@ -104,17 +81,13 @@
               "type": "number",
               "description": "At most one wake per this many minutes, also after you start a new wait right after a wake. Default 2, minimum 0.5."
             },
-            "from": {
+            "window": {
               "type": "string",
-              "description": "Start of the active window as HH:mm (24 hour clock), for example 08:30. Give together with to. Outside the window nothing is checked and replies wait until it opens."
-            },
-            "to": {
-              "type": "string",
-              "description": "End of the active window as HH:mm, for example 16:30. Give together with from. A to earlier than from means a window that runs past midnight."
+              "description": "Active window as HH:mm-HH:mm (24 hour clock), for example 08:30-16:30. An end earlier than the start runs past midnight. Outside the window nothing is checked and replies wait until it opens."
             },
             "timezone": {
               "type": "string",
-              "description": "IANA timezone for from and to, for example Europe/Warsaw. Default is the timezone of the machine OpenChamber runs on."
+              "description": "IANA timezone for window, for example Europe/Warsaw. Default is the timezone of the machine OpenChamber runs on."
             },
             "ignoreOwn": {
               "type": "boolean",
@@ -127,87 +100,10 @@
             "includeParent": {
               "type": "boolean",
               "description": "Also list the thread's root message first, as context, when the wake delivers new replies. Default false."
-            }
-          }
-        },
-        {
-          "id": "aurora-new-messages",
-          "title": "New Aurora Slack messages",
-          "description": "Wakes this session when new Slack messages arrive in the Aurora workspace (channels, DMs, group DMs). The wake lists each new message and the path of a JSON file with the full texts.",
-          "interval": 30000,
-          "params": {
-            "minIntervalMinutes": {
-              "type": "number",
-              "description": "At most one wake per this many minutes, also when you start a new wait right after a wake. Also the fewest minutes between Slack checks. Default 2, minimum 0.5."
             },
-            "from": {
+            "tokenFile": {
               "type": "string",
-              "description": "Start of the active window as HH:mm (24 hour clock), for example 08:30. Give together with to. Outside the window nothing is checked and messages wait until it opens."
-            },
-            "to": {
-              "type": "string",
-              "description": "End of the active window as HH:mm, for example 16:30. Give together with from. A to earlier than from means a window that runs past midnight."
-            },
-            "days": {
-              "type": "string",
-              "description": "Active ISO weekdays, 1 is Monday and 7 is Sunday: a range like 1-5 or a list like 1,3,5. Default every day."
-            },
-            "timezone": {
-              "type": "string",
-              "description": "IANA timezone for from, to and days, for example Europe/Warsaw. Default is the timezone of the machine OpenChamber runs on."
-            },
-            "ignoreOwn": {
-              "type": "boolean",
-              "description": "Skip messages the token's owner wrote. Default true."
-            },
-            "ignoreBots": {
-              "type": "boolean",
-              "description": "Skip messages from bots, apps and webhooks. Default true."
-            },
-            "channels": {
-              "type": "string",
-              "description": "Comma separated channel names or ids to watch, for example dev,C0123ABCD. Empty means every conversation the user is in, DMs and group DMs included."
-            }
-          }
-        },
-        {
-          "id": "aurora-thread",
-          "title": "Aurora Slack thread replies",
-          "description": "Wakes this session when a given thread in the Aurora workspace gets new replies. The wake lists every new reply and the path of a JSON file with the full texts.",
-          "interval": 30000,
-          "params": {
-            "thread": {
-              "type": "string",
-              "required": true,
-              "description": "Thread to watch: a Slack message permalink of any message in it (https://<team>.slack.com/archives/C0123ABCD/p1796253686367809), or <channelId>:<thread_ts> like C0123ABCD:1796253686.367809."
-            },
-            "minIntervalMinutes": {
-              "type": "number",
-              "description": "At most one wake per this many minutes, also after you start a new wait right after a wake. Default 2, minimum 0.5."
-            },
-            "from": {
-              "type": "string",
-              "description": "Start of the active window as HH:mm (24 hour clock), for example 08:30. Give together with to. Outside the window nothing is checked and replies wait until it opens."
-            },
-            "to": {
-              "type": "string",
-              "description": "End of the active window as HH:mm, for example 16:30. Give together with from. A to earlier than from means a window that runs past midnight."
-            },
-            "timezone": {
-              "type": "string",
-              "description": "IANA timezone for from and to, for example Europe/Warsaw. Default is the timezone of the machine OpenChamber runs on."
-            },
-            "ignoreOwn": {
-              "type": "boolean",
-              "description": "Skip replies the token's owner wrote. Default true."
-            },
-            "ignoreBots": {
-              "type": "boolean",
-              "description": "Skip replies from bots, apps and webhooks. Default true."
-            },
-            "includeParent": {
-              "type": "boolean",
-              "description": "Also list the thread's root message first, as context, when the wake delivers new replies. Default false."
+              "description": "Path of a plain file holding only the Slack user token. Default .openchamber/slack-token, looked up in the session folder, its parents and the main checkout of its git worktree."
             }
           }
         }

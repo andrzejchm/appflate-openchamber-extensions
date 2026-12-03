@@ -1,10 +1,3 @@
-export type Workspace = {
-  id: string;
-  name: string;
-  tokenSetting: string;
-  tokenLabel: string;
-};
-
 export type Config = {
   minIntervalMs: number;
   window: { fromMin: number; toMin: number } | null;
@@ -13,6 +6,7 @@ export type Config = {
   ignoreOwn: boolean;
   ignoreBots: boolean;
   channels: string[];
+  tokenFile: string;
 };
 
 export type ThreadRef = {
@@ -31,6 +25,15 @@ export type WaitState = {
   cursor: number;
   since: number;
   seen: string[];
+  token?: TokenRef;
+};
+
+// Where a wait reads its token, and whose token it was at start. Never the token itself: the host stores this state.
+export type TokenRef = {
+  file: string;
+  teamId: string;
+  userId: string;
+  team: string;
 };
 
 export type Checkpoint = {

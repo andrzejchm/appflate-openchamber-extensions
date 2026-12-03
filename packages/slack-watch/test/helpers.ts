@@ -1,8 +1,10 @@
 import type { Deps } from '../src/service/watch.ts';
 import { SlackError, type Slack } from '../src/service/slack.ts';
 import type { Store } from '../src/service/store.ts';
-import type { Checkpoint, Conversation, Found, SlackUser } from '../src/service/types.ts';
-import { STIKKY } from '../src/service/workspace.ts';
+import type { Checkpoint, Conversation, Found, SlackUser, TokenRef } from '../src/service/types.ts';
+
+export const TOKEN_FILE = '/proj/.openchamber/slack-token';
+export const TOKEN_REF: TokenRef = { file: TOKEN_FILE, teamId: 'T1', userId: 'U1', team: 'Acme' };
 
 export const NOW = Date.parse('2026-12-02T10:00:00Z');
 export const nowSeconds = NOW / 1000;
@@ -85,8 +87,8 @@ export const memoryStore = (): Store & { checkpoints: Map<string, Checkpoint>; d
 };
 
 export const deps = (slack: FakeSlack, store = memoryStore(), clock: { now: number } = { now: NOW }): Deps & { store: ReturnType<typeof memoryStore>; clock: { now: number } } => ({
+  findToken: async () => ({ ok: true, file: TOKEN_FILE }),
   slack: async () => slack,
-  workspace: STIKKY,
   store,
   now: () => clock.now,
   timezone: 'UTC',

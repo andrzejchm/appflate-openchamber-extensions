@@ -50,14 +50,14 @@ export const parseConfig = (args: WaitArgs, fallbackTimezone: string): { ok: tru
     return { ok: false, error: `minIntervalMinutes must be between ${MIN_INTERVAL_MINUTES} and ${MAX_INTERVAL_MINUTES}.` };
   }
 
-  const from = text(args, 'from');
-  const to = text(args, 'to');
+  const windowText = text(args, 'window');
   let window: Config['window'] = null;
-  if (from !== '' || to !== '') {
-    const fromMin = clock(from);
-    const toMin = clock(to);
-    if (fromMin === null || toMin === null) return { ok: false, error: 'from and to must both be given as HH:mm, for example 08:30 and 16:30.' };
-    if (fromMin === toMin) return { ok: false, error: 'from and to must differ. Leave both out to watch around the clock.' };
+  if (windowText !== '') {
+    const parts = /^(\S+?)\s*-\s*(\S+)$/.exec(windowText);
+    const fromMin = parts === null ? null : clock(parts[1] ?? '');
+    const toMin = parts === null ? null : clock(parts[2] ?? '');
+    if (fromMin === null || toMin === null) return { ok: false, error: 'window must be HH:mm-HH:mm, for example 08:30-16:30.' };
+    if (fromMin === toMin) return { ok: false, error: 'window must start and end at different times. Leave it out to watch around the clock.' };
     window = { fromMin, toMin };
   }
 
@@ -83,6 +83,7 @@ export const parseConfig = (args: WaitArgs, fallbackTimezone: string): { ok: tru
       ignoreOwn: flag(args, 'ignoreOwn'),
       ignoreBots: flag(args, 'ignoreBots'),
       channels,
+      tokenFile: text(args, 'tokenFile'),
     },
   };
 };

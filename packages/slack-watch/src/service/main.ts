@@ -1,51 +1,43 @@
 import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createServiceHost } from '@openchamber/sdk';
 import { createApp } from './app.ts';
 import { systemTimezone } from './config.ts';
 import { createSlack, type FetchLike } from './slack.ts';
 import { createStore } from './store.ts';
-import { STIKKY, needsToken } from './workspace.ts';
-import type { Workspace } from './types.ts';
+import { findTokenFile, readTokenFile } from './token-file.ts';
 
 const PORT = Number(process.env.OPENCHAMBER_SERVICE_PORT);
 const TOKEN = process.env.OPENCHAMBER_SERVICE_TOKEN ?? '';
 const DATA_DIR = process.env.OPENCHAMBER_SERVICE_DATA_DIR ?? join(tmpdir(), 'openchamber-slack-watch');
 const BODY_MAX = 512 * 1024;
 
-const host = createServiceHost({ env: process.env });
 const log = (line: string): void => console.error(line);
 const store = createStore(DATA_DIR, log);
 
-const clients = new Map<string, { token: string; slack: ReturnType<typeof createSlack> }>();
-let flagged: boolean | null = null;
+// One client per token file, rebuilt when the file changes. The token lives only here, in memory.
+const clients = new Map<string, { mtimeMs: number; token: string; slack: ReturnType<typeof createSlack> }>();
 
-const readToken = async (workspace: Workspace): Promise<string> => {
-  try {
-    return ((await host.readSettings())[workspace.tokenSetting] ?? '').trim();
-  } catch (e) {
-    log(`slack-watch: cannot read settings: ${e instanceof Error ? e.message : String(e)}`);
-    return clients.get(workspace.id)?.token ?? '';
+const slackFor = async (file: string): Promise<ReturnType<typeof createSlack>> => {
+  const cached = clients.get(file);
+  const { token, mtimeMs } = await readTokenFile(file, cached);
+  if (cached !== undefined && cached.token === token) {
+    cached.mtimeMs = mtimeMs;
+    return cached.slack;
   }
-};
-
-const currentSlack = async (workspace: Workspace): Promise<ReturnType<typeof createSlack>> => {
-  const token = await readToken(workspace);
-  const missing = token === '';
-  if (workspace.id === STIKKY.id && flagged !== missing) {
-    flagged = missing;
-    await host.needsConfiguration(missing ? needsToken(workspace) : null).catch(() => undefined);
-  }
-  if (missing) throw new Error(needsToken(workspace));
-  const cached = clients.get(workspace.id);
-  if (cached !== undefined && cached.token === token) return cached.slack;
   const slack = createSlack({ token, fetch: fetch as unknown as FetchLike });
-  clients.set(workspace.id, { token, slack });
+  clients.set(file, { mtimeMs, token, slack });
   return slack;
 };
 
-const app = createApp({ slack: currentSlack, workspace: STIKKY, store, now: Date.now, timezone: systemTimezone(), log });
+const app = createApp({
+  findToken: (directory, tokenFile) => findTokenFile(directory, tokenFile, homedir()),
+  slack: slackFor,
+  store,
+  now: Date.now,
+  timezone: systemTimezone(),
+  log,
+});
 
 const readBody = (req: import('node:http').IncomingMessage): Promise<string> => new Promise((resolve, reject) => {
   const chunks: Buffer[] = [];
