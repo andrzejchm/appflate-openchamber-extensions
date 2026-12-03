@@ -617,7 +617,7 @@ var oneLine = (text2, max) => {
   return flat.length <= max ? flat : `${flat.slice(0, max - 1).trimEnd()}\u2026`;
 };
 var plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
-var header = (messages, capped) => {
+var channelHeader = (messages, capped, workspace) => {
   const counts = /* @__PURE__ */ new Map();
   for (const message of messages) counts.set(message.conversation, (counts.get(message.conversation) ?? 0) + 1);
   const ranked = [...counts].sort((a, b) => b[1] - a[1]);
@@ -625,17 +625,17 @@ var header = (messages, capped) => {
   const rest = ranked.length - shown.length;
   const where = `${shown.join(", ")}${rest > 0 ? `, +${rest} more` : ""}`;
   const limit = capped ? " The search limit was reached, so the oldest new messages may be missing." : "";
-  return `${plural(messages.length, "new Slack message")} in ${plural(counts.size, "conversation")} (${where}).${limit}`;
+  return `${plural(messages.length, "new Slack message")} in ${plural(counts.size, "conversation")} (${where}) in the ${workspace} Slack workspace.${limit}`;
 };
-var threadHeader = (messages, threadTs, capped) => {
+var threadHeader = (messages, threadTs, capped, workspace) => {
   const replies = messages.filter((message) => message.parent !== true);
   const where = messages[0]?.conversation ?? "a conversation";
   const limit = capped ? " The reply limit was reached, so the oldest new replies may be missing." : "";
   const root = messages.some((message) => message.parent === true) ? " The thread root is listed first." : "";
-  return `${replies.length} new ${replies.length === 1 ? "reply" : "replies"} in the Slack thread ${threadTs} in ${where}.${root}${limit}`;
+  return `${replies.length} new ${replies.length === 1 ? "reply" : "replies"} in the Slack thread ${threadTs} in ${where} in the ${workspace} Slack workspace.${root}${limit}`;
 };
 var messageLine = (message) => `- ${oneLine(message.conversation, 60)} | ${oneLine(message.author, 40)} | ${message.permalink} | ${oneLine(`${message.parent === true ? "[thread root] " : ""}${message.text}`, LINE_TEXT_MAX) || "(no text)"}`;
-var buildSummary = (messages, filePath, capped, headline = header(messages, capped)) => {
+var buildSummary = (messages, filePath, headline) => {
   const head = [headline, `Full list as JSON (ts, conversation, author, permalink, full text): ${filePath}`];
   let used = head.join("\n").length;
   const lines = [];
@@ -664,8 +664,8 @@ var readState = (raw) => {
 };
 var connect = async (deps) => {
   try {
-    const slack2 = await deps.slack();
-    return { ok: true, slack: slack2, identity: await slack2.authTest(AbortSignal.timeout(8e3)) };
+    const slack = await deps.slack(deps.workspace);
+    return { ok: true, slack, identity: await slack.authTest(AbortSignal.timeout(8e3)) };
   } catch (e) {
     return { ok: false, error: e instanceof SlackError && e.isAuth ? `Slack refused the token (${e.code}). Replace it in Settings \u2192 Extensions \u2192 Slack watch.` : e instanceof Error ? e.message : String(e) };
   }
@@ -694,11 +694,11 @@ var startWait = async (deps, args) => {
   const { identity } = connected;
   return { ok: true, state: resumeState(deps, checkpointKey(identity)), label: identity.team.slice(0, 80) };
 };
-var searchSince = async (slack2, floor, inChannel) => {
+var searchSince = async (slack, floor, inChannel) => {
   const afterDay = searchAfterDay(floor);
   const found = [];
   for (let page = 1; page <= MAX_SEARCH_PAGES; page += 1) {
-    const result = await slack2.searchPage(afterDay, page, inChannel);
+    const result = await slack.searchPage(afterDay, page, inChannel);
     found.push(...result.matches);
     if (result.matches.length === 0 || page >= result.pages) return { found, capped: false };
     const oldest = Math.min(...result.matches.map((match) => Number(match.ts)));
@@ -706,7 +706,7 @@ var searchSince = async (slack2, floor, inChannel) => {
   }
   return { found, capped: true };
 };
-var describe = async (slack2, filter, userId, locate, fresh) => {
+var describe = async (slack, filter, userId, locate, fresh) => {
   const messages = [];
   const mentionNames = /* @__PURE__ */ new Map();
   let lookups = 0;
@@ -715,12 +715,12 @@ var describe = async (slack2, filter, userId, locate, fresh) => {
     if (where === null) continue;
     if (filter.ignoreOwn && found.userId === userId) continue;
     if (filter.ignoreBots && found.bot) continue;
-    const author = found.userId === null ? null : await slack2.user(found.userId);
+    const author = found.userId === null ? null : await slack.user(found.userId);
     if (filter.ignoreBots && author?.bot === true) continue;
     for (const id of mentionedUserIds(found.text)) {
       if (mentionNames.has(id) || lookups >= MENTION_LOOKUPS_MAX) continue;
       lookups += 1;
-      mentionNames.set(id, (await slack2.user(id)).name);
+      mentionNames.set(id, (await slack.user(id)).name);
     }
     messages.push({
       ts: found.ts,
@@ -751,54 +751,54 @@ var checkWait = async (deps, wait) => {
   const nowSeconds = now / 1e3;
   const state = readState(wait.state) ?? { v: 1, lastPolledAt: 0, cursor: nowSeconds, since: nowSeconds, seen: [] };
   if (!isActive(now, config) || !intervalElapsed(now, state.lastPolledAt, config.minIntervalMs)) return { id: wait.id, fired: false };
-  const slack2 = await deps.slack();
-  const identity = await slack2.authTest();
-  const members = await slack2.memberConversations();
+  const slack = await deps.slack(deps.workspace);
+  const identity = await slack.authTest();
+  const members = await slack.memberConversations();
   const floor = Math.max(state.cursor - OVERLAP_SECONDS, state.since);
-  const { found, capped } = await searchSince(slack2, floor);
+  const { found, capped } = await searchSince(slack, floor);
   const seen = new Set(state.seen);
   const fresh = freshMessages(found.filter((match) => members.has(match.channelId)), floor, seen);
   const locate = async (match) => {
     const conversation = members.get(match.channelId);
     if (conversation === void 0) return null;
-    const partner = conversation.dm && conversation.userId !== null ? (await slack2.user(conversation.userId)).name : null;
+    const partner = conversation.dm && conversation.userId !== null ? (await slack.user(conversation.userId)).name : null;
     if (!matchesChannels(config.channels, conversation, partner)) return null;
     return { id: conversation.id, label: conversationLabel(conversation, partner), dm: conversation.dm || conversation.mpim };
   };
-  const messages = await describe(slack2, config, identity.userId, locate, fresh);
+  const messages = await describe(slack, config, identity.userId, locate, fresh);
   if (messages.length === 0) return { id: wait.id, fired: false, state: idleState(state, now) };
   const file = deliver(deps, { waitId: wait.id, key: checkpointKey(identity), identity, state, messages, capped, now });
-  return { id: wait.id, fired: true, summary: buildSummary(messages, file, capped) };
+  return { id: wait.id, fired: true, summary: buildSummary(messages, file, channelHeader(messages, capped, deps.workspace.name)) };
 };
 
 // src/service/thread-watch.ts
 var MAX_REPLY_PAGES = 10;
 var REPLY_PAGE_SIZE = 200;
 var threadKey = (identity, ref) => `thread:${identity.teamId}:${identity.userId}:${ref.channelId}:${ref.threadTs}`;
-var repliesSince = async (slack2, ref, floor) => {
+var repliesSince = async (slack, ref, floor) => {
   const found = [];
   let cursor = "";
   for (let page = 1; page <= MAX_REPLY_PAGES; page += 1) {
-    const result = await slack2.repliesPage(ref, { oldest: floor, limit: REPLY_PAGE_SIZE, cursor });
+    const result = await slack.repliesPage(ref, { oldest: floor, limit: REPLY_PAGE_SIZE, cursor });
     found.push(...result.messages.filter((message) => message.ts !== ref.threadTs));
     if (result.next === "") return { found, capped: false };
     cursor = result.next;
   }
   return { found, capped: true };
 };
-var searchThread = async (slack2, ref, floor) => {
-  const { found, capped } = await searchSince(slack2, floor, ref.channelId);
+var searchThread = async (slack, ref, floor) => {
+  const { found, capped } = await searchSince(slack, floor, ref.channelId);
   return { found: found.filter((message) => message.ts !== ref.threadTs && permalinkThreadTs(message.permalink) === ref.threadTs), capped };
 };
-var threadSince = async (slack2, ref, floor) => {
-  if (!slack2.repliesBlocked()) {
+var threadSince = async (slack, ref, floor) => {
+  if (!slack.repliesBlocked()) {
     try {
-      return await repliesSince(slack2, ref, floor);
+      return await repliesSince(slack, ref, floor);
     } catch (e) {
       if (!(e instanceof SlackError && e.code === "missing_scope")) throw e;
     }
   }
-  return searchThread(slack2, ref, floor);
+  return searchThread(slack, ref, floor);
 };
 var startThread = async (deps, args) => {
   const parsed = parseThreadConfig(args, deps.timezone);
@@ -806,9 +806,9 @@ var startThread = async (deps, args) => {
   const { thread } = parsed.config;
   const connected = await connect(deps);
   if (!connected.ok) return connected;
-  const { slack: slack2, identity } = connected;
+  const { slack, identity } = connected;
   try {
-    await slack2.repliesPage(thread, { limit: 1 }, AbortSignal.timeout(8e3));
+    await slack.repliesPage(thread, { limit: 1 }, AbortSignal.timeout(8e3));
   } catch (e) {
     if (!(e instanceof SlackError)) return { ok: false, error: e instanceof Error ? e.message : String(e) };
     if (e.code !== "missing_scope") return { ok: false, error: `Slack could not read that thread (${e.code}). Check the permalink and that the token's owner can see the conversation.` };
@@ -824,33 +824,33 @@ var checkThread = async (deps, wait) => {
   const nowSeconds = now / 1e3;
   const state = readState(wait.state) ?? { v: 1, lastPolledAt: 0, cursor: nowSeconds, since: nowSeconds, seen: [] };
   if (!isActive(now, config) || !intervalElapsed(now, state.lastPolledAt, config.minIntervalMs)) return { id: wait.id, fired: false };
-  const slack2 = await deps.slack();
-  const identity = await slack2.authTest();
+  const slack = await deps.slack(deps.workspace);
+  const identity = await slack.authTest();
   const floor = Math.max(state.cursor - OVERLAP_SECONDS, state.since);
-  const { found, capped } = await threadSince(slack2, ref, floor);
+  const { found, capped } = await threadSince(slack, ref, floor);
   const fresh = freshMessages(found, floor, new Set(state.seen));
   let members = null;
   const locate = async (match) => {
-    members ??= await slack2.memberConversations();
+    members ??= await slack.memberConversations();
     const conversation = members.get(match.channelId);
     if (conversation === void 0) return { id: match.channelId, label: `#${match.channelName}`, dm: false };
-    const partner = conversation.dm && conversation.userId !== null ? (await slack2.user(conversation.userId)).name : null;
+    const partner = conversation.dm && conversation.userId !== null ? (await slack.user(conversation.userId)).name : null;
     return { id: conversation.id, label: conversationLabel(conversation, partner), dm: conversation.dm || conversation.mpim };
   };
-  const replies = await describe(slack2, config, identity.userId, locate, fresh);
+  const replies = await describe(slack, config, identity.userId, locate, fresh);
   if (replies.length === 0) return { id: wait.id, fired: false, state: idleState(state, now) };
   const messages = [...replies];
-  if (config.includeParent && !slack2.repliesBlocked()) {
-    const root = await rootMessage(deps, slack2, ref);
-    const [parent] = root === null ? [] : await describe(slack2, { ignoreOwn: false, ignoreBots: false }, identity.userId, locate, [root]);
+  if (config.includeParent && !slack.repliesBlocked()) {
+    const root = await rootMessage(deps, slack, ref);
+    const [parent] = root === null ? [] : await describe(slack, { ignoreOwn: false, ignoreBots: false }, identity.userId, locate, [root]);
     if (parent !== void 0) messages.unshift({ ...parent, parent: true });
   }
   const file = deliver(deps, { waitId: wait.id, key: threadKey(identity, ref), identity, state, messages, capped, now, extra: { thread: { channelId: ref.channelId, threadTs: ref.threadTs } } });
-  return { id: wait.id, fired: true, summary: buildSummary(messages, file, capped, threadHeader(messages, ref.threadTs, capped)) };
+  return { id: wait.id, fired: true, summary: buildSummary(messages, file, threadHeader(messages, ref.threadTs, capped, deps.workspace.name)) };
 };
-var rootMessage = async (deps, slack2, ref) => {
+var rootMessage = async (deps, slack, ref) => {
   try {
-    const { messages } = await slack2.repliesPage(ref, { limit: 1 });
+    const { messages } = await slack.repliesPage(ref, { limit: 1 });
     return messages.find((message) => message.ts === ref.threadTs) ?? null;
   } catch (e) {
     deps.log(`slack-watch: cannot read the thread root: ${e instanceof Error ? e.message : String(e)}`);
@@ -858,9 +858,19 @@ var rootMessage = async (deps, slack2, ref) => {
   }
 };
 
+// src/service/workspace.ts
+var STIKKY = { id: "stikky", name: "Stikky", tokenSetting: "slack-token", tokenLabel: "Slack user token" };
+var AURORA = { id: "aurora", name: "Aurora", tokenSetting: "aurora-slack-token", tokenLabel: "Aurora Slack user token" };
+var needsToken = (workspace) => `Paste the ${workspace.tokenLabel} (xoxp-\u2026) in the ${workspace.tokenLabel} setting.`;
+
 // src/service/app.ts
-var WAIT_TYPE = "new-messages";
-var THREAD_WAIT_TYPE = "thread";
+var ROUTES = {
+  "new-messages": { kind: "channel", workspace: STIKKY },
+  thread: { kind: "thread", workspace: STIKKY },
+  "aurora-new-messages": { kind: "channel", workspace: AURORA },
+  "aurora-thread": { kind: "thread", workspace: AURORA }
+};
+var routeOf = (type) => Object.hasOwn(ROUTES, type) ? ROUTES[type] : void 0;
 var failure = (e) => {
   const message = e instanceof Error ? e.message : String(e);
   return [e instanceof SlackError && e.code === "ratelimited" ? 429 : 502, { message }];
@@ -871,9 +881,10 @@ var createApp = (deps) => ({
     if (method === "POST" && path === "/waits/start") {
       const request = readWaitStartRequest(body);
       if (request === null) return [400, { message: "Not a wait start request" }];
-      if (request.wait.type === WAIT_TYPE) return [200, await startWait(deps, request.wait.args)];
-      if (request.wait.type === THREAD_WAIT_TYPE) return [200, await startThread(deps, request.wait.args)];
-      return [200, { ok: false, error: `Unknown wait type ${request.wait.type}` }];
+      const route = routeOf(request.wait.type);
+      if (route === void 0) return [200, { ok: false, error: `Unknown wait type ${request.wait.type}` }];
+      const scoped = { ...deps, workspace: route.workspace };
+      return [200, route.kind === "channel" ? await startWait(scoped, request.wait.args) : await startThread(scoped, request.wait.args)];
     }
     if (method === "POST" && path === "/waits/check") {
       const request = readWaitCheckRequest(body);
@@ -881,8 +892,10 @@ var createApp = (deps) => ({
       const results = [];
       try {
         for (const wait of request.waits) {
-          if (wait.type === WAIT_TYPE) results.push(await checkWait(deps, wait));
-          else if (wait.type === THREAD_WAIT_TYPE) results.push(await checkThread(deps, wait));
+          const route = routeOf(wait.type);
+          if (route === void 0) continue;
+          const scoped = { ...deps, workspace: route.workspace };
+          results.push(route.kind === "channel" ? await checkWait(scoped, wait) : await checkThread(scoped, wait));
         }
       } catch (e) {
         deps.log(`slack-watch: check failed: ${e instanceof Error ? e.message : String(e)}`);
@@ -950,37 +963,34 @@ var PORT = Number(process.env.OPENCHAMBER_SERVICE_PORT);
 var TOKEN = process.env.OPENCHAMBER_SERVICE_TOKEN ?? "";
 var DATA_DIR = process.env.OPENCHAMBER_SERVICE_DATA_DIR ?? join2(tmpdir(), "openchamber-slack-watch");
 var BODY_MAX = 512 * 1024;
-var TOKEN_SETTING = "slack-token";
-var NEEDS_TOKEN = "Paste the Slack user token (xoxp-\u2026) in the Slack user token setting.";
 var host = createServiceHost({ env: process.env });
 var log = (line) => console.error(line);
 var store = createStore(DATA_DIR, log);
-var slack = null;
-var slackToken = "";
+var clients = /* @__PURE__ */ new Map();
 var flagged = null;
-var readToken = async () => {
+var readToken = async (workspace) => {
   try {
-    return ((await host.readSettings())[TOKEN_SETTING] ?? "").trim();
+    return ((await host.readSettings())[workspace.tokenSetting] ?? "").trim();
   } catch (e) {
     log(`slack-watch: cannot read settings: ${e instanceof Error ? e.message : String(e)}`);
-    return slackToken;
+    return clients.get(workspace.id)?.token ?? "";
   }
 };
-var currentSlack = async () => {
-  const token = await readToken();
+var currentSlack = async (workspace) => {
+  const token = await readToken(workspace);
   const missing = token === "";
-  if (flagged !== missing) {
+  if (workspace.id === STIKKY.id && flagged !== missing) {
     flagged = missing;
-    await host.needsConfiguration(missing ? NEEDS_TOKEN : null).catch(() => void 0);
+    await host.needsConfiguration(missing ? needsToken(workspace) : null).catch(() => void 0);
   }
-  if (missing) throw new Error(NEEDS_TOKEN);
-  if (slack === null || token !== slackToken) {
-    slackToken = token;
-    slack = createSlack({ token, fetch });
-  }
+  if (missing) throw new Error(needsToken(workspace));
+  const cached = clients.get(workspace.id);
+  if (cached !== void 0 && cached.token === token) return cached.slack;
+  const slack = createSlack({ token, fetch });
+  clients.set(workspace.id, { token, slack });
   return slack;
 };
-var app = createApp({ slack: currentSlack, store, now: Date.now, timezone: systemTimezone(), log });
+var app = createApp({ slack: currentSlack, workspace: STIKKY, store, now: Date.now, timezone: systemTimezone(), log });
 var readBody = (req) => new Promise((resolve, reject) => {
   const chunks = [];
   let size = 0;

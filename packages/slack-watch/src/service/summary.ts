@@ -27,7 +27,7 @@ export const oneLine = (text: string, max: number): string => {
 
 const plural = (count: number, word: string): string => `${count} ${word}${count === 1 ? '' : 's'}`;
 
-const header = (messages: Message[], capped: boolean): string => {
+export const channelHeader = (messages: Message[], capped: boolean, workspace: string): string => {
   const counts = new Map<string, number>();
   for (const message of messages) counts.set(message.conversation, (counts.get(message.conversation) ?? 0) + 1);
   const ranked = [...counts].sort((a, b) => b[1] - a[1]);
@@ -35,15 +35,15 @@ const header = (messages: Message[], capped: boolean): string => {
   const rest = ranked.length - shown.length;
   const where = `${shown.join(', ')}${rest > 0 ? `, +${rest} more` : ''}`;
   const limit = capped ? ' The search limit was reached, so the oldest new messages may be missing.' : '';
-  return `${plural(messages.length, 'new Slack message')} in ${plural(counts.size, 'conversation')} (${where}).${limit}`;
+  return `${plural(messages.length, 'new Slack message')} in ${plural(counts.size, 'conversation')} (${where}) in the ${workspace} Slack workspace.${limit}`;
 };
 
-export const threadHeader = (messages: Message[], threadTs: string, capped: boolean): string => {
+export const threadHeader = (messages: Message[], threadTs: string, capped: boolean, workspace: string): string => {
   const replies = messages.filter((message) => message.parent !== true);
   const where = messages[0]?.conversation ?? 'a conversation';
   const limit = capped ? ' The reply limit was reached, so the oldest new replies may be missing.' : '';
   const root = messages.some((message) => message.parent === true) ? ' The thread root is listed first.' : '';
-  return `${replies.length} new ${replies.length === 1 ? 'reply' : 'replies'} in the Slack thread ${threadTs} in ${where}.${root}${limit}`;
+  return `${replies.length} new ${replies.length === 1 ? 'reply' : 'replies'} in the Slack thread ${threadTs} in ${where} in the ${workspace} Slack workspace.${root}${limit}`;
 };
 
 export const messageLine = (message: Message): string => (
@@ -51,7 +51,7 @@ export const messageLine = (message: Message): string => (
 );
 
 // A report of what arrived, never an instruction: the host wraps it in its own envelope and caps it at 2000 characters.
-export const buildSummary = (messages: Message[], filePath: string, capped: boolean, headline: string = header(messages, capped)): string => {
+export const buildSummary = (messages: Message[], filePath: string, headline: string): string => {
   const head = [headline, `Full list as JSON (ts, conversation, author, permalink, full text): ${filePath}`];
   let used = head.join('\n').length;
   const lines: string[] = [];

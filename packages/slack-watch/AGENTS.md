@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Build and maintain the Slack watch OpenChamber extension with `@openchamber/sdk`. It is service-only: two waits, `new-messages` (a workspace's conversations) and `thread` (replies in one thread), and an integration card that holds the Slack token. The repo-wide rules are in the root [AGENTS.md](../../AGENTS.md). Before you use a host API that this code doesn't use yet, read the SDK docs in `../../node_modules/@openchamber/sdk/` (`GUEST_SERVICES.md` → "Waits" first).
+Build and maintain the Slack watch OpenChamber extension with `@openchamber/sdk`. It is service-only: two waits per workspace, `new-messages` (a workspace's conversations) and `thread` (replies in one thread), for Stikky (`new-messages`, `thread`) and Aurora (`aurora-new-messages`, `aurora-thread`), and an integration card that holds both Slack tokens. The workspace of each wait id is in `src/service/app.ts` (`ROUTES`) and the workspaces are in `src/service/workspace.ts`. The repo-wide rules are in the root [AGENTS.md](../../AGENTS.md). Before you use a host API that this code doesn't use yet, read the SDK docs in `../../node_modules/@openchamber/sdk/` (`GUEST_SERVICES.md` → "Waits" first).
 
 ## Route by path
 

@@ -139,3 +139,24 @@ test('waits of both types in one check are answered in order', async () => {
   const mixed = await call('POST', '/waits/check', checkBody([wait({}, state), threadWait({}, state), { id: 'x', type: 'other', args: {}, state }]));
   assert.deepEqual(mixed.json, { results: [{ id: 'w1', fired: false }, { id: 'w2', fired: false }] });
 });
+
+test('an Aurora wait without the Aurora token is refused at start and names the Aurora setting', async () => {
+  settings = { 'slack-token': 'xoxp-not-a-real-token' };
+  const start = await call('POST', '/waits/start', JSON.stringify({ v: 1, requestId: 'r', wait: { id: 'w5', type: 'aurora-new-messages', args: {}, session: { id: 'ses_1', directory: null } } }));
+  assert.equal(start.status, 200);
+  assert.equal(start.json.ok, false);
+  assert.match(start.json.error, /Paste the Aurora Slack user token/);
+});
+
+test('an Aurora wait outside its window answers fired:false without calling Slack', async () => {
+  settings = { 'slack-token': 'xoxp-not-a-real-token', 'aurora-slack-token': 'xoxp-not-a-real-aurora' };
+  const state = { v: 1, lastPolledAt: 0, cursor: Date.now() / 1000 - 60, since: 0, seen: [] };
+  const today = new Date().getUTCDay() || 7;
+  const tomorrow = (today % 7) + 1;
+  const gated = await call('POST', '/waits/check', JSON.stringify({ v: 1, requestId: 'r', waits: [
+    { id: 'a1', type: 'aurora-new-messages', args: { days: String(tomorrow), timezone: 'UTC' }, state },
+    { id: 'a2', type: 'aurora-thread', args: { thread: THREAD, days: String(tomorrow), timezone: 'UTC' }, state },
+  ] }));
+  assert.equal(gated.status, 200);
+  assert.deepEqual(gated.json, { results: [{ id: 'a1', fired: false }, { id: 'a2', fired: false }] });
+});

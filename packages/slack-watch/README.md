@@ -2,14 +2,14 @@
 
 An [OpenChamber](https://github.com/openchamber/openchamber) extension that lets an agent session sleep until new Slack messages arrive. While it sleeps, no model tokens are used. When messages show up, the session wakes once with the list of all of them, so the agent can act on them.
 
-It offers two waits: `slack-watch/new-messages` (new messages in the conversations you are in) and `slack-watch/thread` (new replies in one thread). It reads Slack with a user token and never writes to Slack.
+It watches two Slack workspaces, **Stikky** and **Aurora**, each with its own user token. For each one it offers two waits: `new-messages` (new messages in the conversations you are in) and `thread` (new replies in one thread). The Stikky waits are `slack-watch/new-messages` and `slack-watch/thread`; the Aurora waits are `slack-watch/aurora-new-messages` and `slack-watch/aurora-thread`, with the same params. It reads Slack with user tokens and never writes to Slack.
 
 ## What a wake looks like
 
 The wake message names the count and the conversations, lists one line per message (conversation, author, permalink, first 120 characters), and gives the path of a JSON file with the full list. OpenChamber caps the message at 2000 characters, so a long list ends with `+K more in the file`. The agent reads the file for the rest:
 
 ```
-7 new Slack messages in 3 conversations (#dev 4, DM @Ann 2, #ops 1).
+7 new Slack messages in 3 conversations (#dev 4, DM @Ann 2, #ops 1) in the Stikky Slack workspace.
 Full list as JSON (ts, conversation, author, permalink, full text): <data dir>/deliveries/2026-12-02T10-00-00-000Z-wait_ab12.json
 - #dev | Ann Example | https://acme.slack.com/archives/C0123/p1764… | Can someone look at the failing deploy?
 …
@@ -32,8 +32,9 @@ OpenChamber cannot install one package from this monorepo's git URL (see the [ro
 2. Under **OAuth & Permissions → User Token Scopes**, add: `search:read`, `channels:read`, `groups:read`, `im:read`, `mpim:read`, `users:read`. These are all read-only. For the `thread` wait also add `channels:history`, `groups:history`, `im:history` and `mpim:history` (read-only too). Without them the `thread` wait still works through search, with the limits under [Watch one thread](#watch-one-thread).
 3. Install the app to the workspace and copy the **User OAuth Token** (it starts with `xoxp-`).
 4. Paste it into the **Slack user token** field of the Slack watch card in OpenChamber's Settings. The field is secret: it never reaches a page, and only the extension's service reads it. Ignore the separate "Connect" token box on that card; the extension does not use it.
+5. For Aurora, repeat the steps in a second Slack app in the Aurora workspace and paste its token into the **Aurora Slack user token** field of the same card.
 
-Until a token is set, the card says so and starting a wait fails with the same hint.
+Until a workspace's token is set, starting one of its waits fails with the hint for that field. The Stikky token drives the card's "needs configuration" status; a missing Aurora token does not flag the card, so Stikky-only users see no change.
 
 ## Start a wait
 
@@ -41,6 +42,12 @@ The agent starts it with the `openchamber` tool, ends its turn, and is woken onc
 
 ```json
 { "action": "wait.start", "parameters": { "source": "slack-watch/new-messages", "args": { "from": "08:30", "to": "16:30", "days": "1-5", "timezone": "Europe/Warsaw" } } }
+```
+
+To watch the Aurora channel list instead, use `slack-watch/aurora-new-messages` with the same args:
+
+```json
+{ "action": "wait.start", "parameters": { "source": "slack-watch/aurora-new-messages", "args": { "from": "08:30", "to": "16:30", "days": "1-5", "timezone": "Europe/Warsaw", "minIntervalMinutes": 10 } } }
 ```
 
 A wake ends the wait. The agent starts a new one after it has handled the messages. `wait.list` shows the params.
@@ -77,7 +84,9 @@ There is no `lookbackMinutes` param. OpenChamber allows at most 8 params per wai
 
 There is no `days` param here: a wait takes at most 8 params, and a thread is watched for hours or days, not by weekday.
 
-The wake has the same shape as the channel wait: one header line (`2 new replies in the Slack thread 1796224745.009029 in #alerts.`), one line per reply, and the path of the JSON file (it adds `thread: { channelId, threadTs }`). A thread wait starts from its own checkpoint (saved per thread, never the channel one), so replies that came in between two waits are delivered and the gap since the last wake holds. Thread checkpoints are forgotten a month after their last delivery.
+`slack-watch/aurora-thread` takes the same params for a thread in the Aurora workspace; its permalink must be an Aurora one.
+
+The wake has the same shape as the channel wait: one header line (`2 new replies in the Slack thread 1796224745.009029 in #alerts in the Stikky Slack workspace.`), one line per reply, and the path of the JSON file (it adds `thread: { channelId, threadTs }`). A thread wait starts from its own checkpoint (saved per thread, never the channel one), so replies that came in between two waits are delivered and the gap since the last wake holds. Thread checkpoints are forgotten a month after their last delivery.
 
 The service reads the replies with `conversations.replies`, which needs `channels:history`, `groups:history`, `im:history` and `mpim:history` (read-only). If the token lacks one (`missing_scope`), the service remembers it and falls back to `search.messages` limited to the thread's channel, keeping results whose permalink carries the thread. The fallback has the channel wait's search limits (late indexing, day-granular `after:`), cannot list the root (`includeParent` is skipped), and is untested for DMs and group DMs (the `in:` filter is built for channels), so give the token the history scopes if you can.
 

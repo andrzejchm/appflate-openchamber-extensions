@@ -5,10 +5,28 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { createApp } from '../src/service/app.ts';
 import { createStore, DELIVERIES_KEPT } from '../src/service/store.ts';
-import { deps, fakeSlack, match, nowSeconds, reply, rootMatch, ROOT_TS, THREAD } from './helpers.ts';
+import type { Workspace } from '../src/service/types.ts';
+import { AURORA, needsToken } from '../src/service/workspace.ts';
+import { deps, fakeSlack, match, memoryStore, nowSeconds, reply, rootMatch, ROOT_TS, THREAD, type FakeSlack } from './helpers.ts';
 
 const start = (over: Record<string, unknown> = {}): string => JSON.stringify({ v: 1, requestId: 'r1', wait: { id: 'w1', type: 'new-messages', args: {}, session: { id: 'ses_1', directory: '/x' }, ...over } });
 const checkBody = (waits: unknown[]): string => JSON.stringify({ v: 1, requestId: 'r2', waits });
+
+const auroraSlack = (pages: ReturnType<typeof match>[][]): FakeSlack => {
+  const slack = fakeSlack(pages);
+  slack.authTest = async () => ({ userId: 'U1', teamId: 'T9', team: 'Aurora', url: 'https://aurora.slack.com' });
+  return slack;
+};
+
+// Aurora is unset when `aurora` is null, the way the service sees a missing settings value.
+const bothWorkspaces = (stikky: FakeSlack, aurora: FakeSlack | null, store = memoryStore()) => ({
+  ...deps(stikky, store),
+  slack: async (workspace: Workspace) => {
+    if (workspace.id !== AURORA.id) return stikky;
+    if (aurora === null) throw new Error(needsToken(AURORA));
+    return aurora;
+  },
+});
 
 test('health answers 200', async () => {
   assert.deepEqual(await createApp(deps(fakeSlack([]))).handle('GET', '/health', ''), [200, { ok: true }]);
@@ -70,6 +88,33 @@ test('start takes a thread wait and refuses a bad thread or window', async () =>
   assert.equal((missing as { ok: boolean }).ok, false);
   const [, window] = await app.handle('POST', '/waits/start', threadStart({ thread: THREAD, to: '10:00' }));
   assert.equal((window as { ok: boolean }).ok, false);
+});
+
+test('an Aurora wait checks only the Aurora token, names Aurora and keeps its checkpoint under its own team', async () => {
+  const stikky = fakeSlack([[match(10)]]);
+  const aurora = auroraSlack([[match(20)]]);
+  const store = memoryStore();
+  const state = { v: 1, lastPolledAt: 0, cursor: nowSeconds - 60, since: 0, seen: [] };
+  const [, body] = await createApp(bothWorkspaces(stikky, aurora, store)).handle('POST', '/waits/check', checkBody([{ id: 'a', type: 'aurora-new-messages', args: {}, state }]));
+  const [result] = (body as { results: Array<{ fired: boolean; summary?: string }> }).results;
+  assert.equal(result?.fired, true);
+  assert.match(result?.summary?.split('\n')[0] ?? '', /^1 new Slack message in 1 conversation \(.*\) in the Aurora Slack workspace\.$/);
+  assert.deepEqual(stikky.calls, []);
+  assert.deepEqual([...store.checkpoints.keys()], ['T9:U1']);
+});
+
+test('an Aurora thread wait refuses to start without the Aurora token, with the place to paste it', async () => {
+  const app = createApp(bothWorkspaces(fakeSlack([]), null));
+  const [, body] = await app.handle('POST', '/waits/start', JSON.stringify({ v: 1, requestId: 'r1', wait: { id: 'w3', type: 'aurora-thread', args: { thread: THREAD }, session: { id: 'ses_1', directory: '/x' } } }));
+  assert.equal((body as { ok: boolean }).ok, false);
+  assert.match((body as { error: string }).error, /Paste the Aurora Slack user token \(xoxp-…\) in the Aurora Slack user token setting\./);
+});
+
+test('an Aurora channel wait started with the Aurora token is labelled with its team', async () => {
+  const app = createApp(bothWorkspaces(fakeSlack([]), auroraSlack([])));
+  const [, body] = await app.handle('POST', '/waits/start', JSON.stringify({ v: 1, requestId: 'r1', wait: { id: 'w4', type: 'aurora-new-messages', args: {}, session: { id: 'ses_1', directory: '/x' } } }));
+  assert.equal((body as { ok: boolean }).ok, true);
+  assert.equal((body as { label: string }).label, 'Aurora');
 });
 
 test('check answers thread waits: gated, fired, and a failed Slack call is a 502', async () => {

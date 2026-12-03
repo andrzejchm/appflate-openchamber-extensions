@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { fitState, freshMessages, pruneSeen, searchAfterDay, startCursor } from '../src/service/dedupe.ts';
-import { buildSummary, cleanText, oneLine, SUMMARY_MAX } from '../src/service/summary.ts';
+import { buildSummary, channelHeader, cleanText, oneLine, SUMMARY_MAX } from '../src/service/summary.ts';
 import type { Found, Message } from '../src/service/types.ts';
+
+const wake = (messages: Message[], filePath: string, capped = false): string => buildSummary(messages, filePath, channelHeader(messages, capped, 'Aurora'));
 
 const message = (n: number, over: Partial<Message> = {}): Message => ({
   ts: `${1_800_000_000 + n}.000100`,
@@ -18,9 +20,9 @@ const message = (n: number, over: Partial<Message> = {}): Message => ({
 });
 
 test('a short list is printed whole, each message on one line', () => {
-  const summary = buildSummary([message(1), message(2)], '/data/deliveries/a.json', false);
+  const summary = wake([message(1), message(2)], '/data/deliveries/a.json');
   const lines = summary.split('\n');
-  assert.match(lines[0] ?? '', /^2 new Slack messages in 2 conversations \(.*\)\.$/);
+  assert.match(lines[0] ?? '', /^2 new Slack messages in 2 conversations \(.*\) in the Aurora Slack workspace\.$/);
   assert.match(lines[1] ?? '', /\/data\/deliveries\/a\.json$/);
   assert.equal(lines.length, 4);
   assert.match(lines[2] ?? '', /^- DM @Ann \| Ann Example \| https:\/\/acme\.slack\.com\/archives\/C1\/p1 \| message number 1 x+…$/);
@@ -29,7 +31,7 @@ test('a short list is printed whole, each message on one line', () => {
 
 test('a long list is cut under the host limit and says how many are in the file', () => {
   const many = Array.from({ length: 60 }, (_, i) => message(i));
-  const summary = buildSummary(many, '/data/deliveries/a.json', false);
+  const summary = wake(many, '/data/deliveries/a.json');
   assert.ok(summary.length <= SUMMARY_MAX, `${summary.length}`);
   const last = summary.split('\n').at(-1) ?? '';
   assert.match(last, /^\+\d+ more in the file$/);
@@ -40,11 +42,11 @@ test('a long list is cut under the host limit and says how many are in the file'
 });
 
 test('the header says when the search limit hid older messages', () => {
-  assert.match(buildSummary([message(1)], '/f.json', true), /search limit was reached/);
+  assert.match(wake([message(1)], '/f.json', true), /search limit was reached/);
 });
 
 test('summary text has no angle brackets for the host to strip and no line breaks inside a message', () => {
-  const summary = buildSummary([message(1, { text: 'see <b>this</b>\nsecond line' })], '/f.json', false);
+  const summary = wake([message(1, { text: 'see <b>this</b>\nsecond line' })], '/f.json');
   assert.ok(!summary.includes('<'));
   assert.equal(summary.split('\n').length, 3);
 });

@@ -1,3 +1,10 @@
+export type Workspace = {
+  id: string;
+  name: string;
+  tokenSetting: string;
+  tokenLabel: string;
+};
+
 export type Config = {
   minIntervalMs: number;
   window: { fromMin: number; toMin: number } | null;

@@ -95,7 +95,7 @@ test('fires with the new replies, saves the full list and a checkpoint of its ow
   const outcome = await check(d);
   assert.ok(outcome.fired);
   const [header, file, ...lines] = outcome.summary.split('\n');
-  assert.equal(header, `2 new replies in the Slack thread ${ROOT_TS} in #dev.`);
+  assert.equal(header, `2 new replies in the Slack thread ${ROOT_TS} in #dev in the Stikky Slack workspace.`);
   assert.ok(file?.includes('/data/deliveries/d0.json'));
   assert.equal(lines.length, 2);
   assert.match(lines[0] ?? '', /^- #dev \| Ann \| https:\/\/acme\.slack\.com\/archives\/C1\/p300\?thread_ts=.* \| older @Bob look$/);

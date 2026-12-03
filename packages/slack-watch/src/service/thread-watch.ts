@@ -69,7 +69,7 @@ export const checkThread = async (deps: Deps, wait: { id: string; args: WaitArgs
 
   if (!isActive(now, config) || !intervalElapsed(now, state.lastPolledAt, config.minIntervalMs)) return { id: wait.id, fired: false };
 
-  const slack = await deps.slack();
+  const slack = await deps.slack(deps.workspace);
   const identity = await slack.authTest();
   const floor = Math.max(state.cursor - OVERLAP_SECONDS, state.since);
   const { found, capped } = await threadSince(slack, ref, floor);
@@ -95,7 +95,7 @@ export const checkThread = async (deps: Deps, wait: { id: string; args: WaitArgs
   }
 
   const file = deliver(deps, { waitId: wait.id, key: threadKey(identity, ref), identity, state, messages, capped, now, extra: { thread: { channelId: ref.channelId, threadTs: ref.threadTs } } });
-  return { id: wait.id, fired: true, summary: buildSummary(messages, file, capped, threadHeader(messages, ref.threadTs, capped)) };
+  return { id: wait.id, fired: true, summary: buildSummary(messages, file, threadHeader(messages, ref.threadTs, capped, deps.workspace.name)) };
 };
 
 // The root is context only, so a failure to read it must not stop the replies from being delivered.

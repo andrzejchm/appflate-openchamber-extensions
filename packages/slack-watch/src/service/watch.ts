@@ -4,14 +4,15 @@ import { parseConfig } from './config.ts';
 import { intervalElapsed, isActive } from './schedule.ts';
 import { SlackError, type Slack } from './slack.ts';
 import type { Store } from './store.ts';
-import { buildSummary, cleanText, mentionedUserIds } from './summary.ts';
-import type { Config, Found, Message, WaitArgs, WaitState } from './types.ts';
+import { buildSummary, channelHeader, cleanText, mentionedUserIds } from './summary.ts';
+import type { Config, Found, Message, WaitArgs, WaitState, Workspace } from './types.ts';
 
 export const MAX_SEARCH_PAGES = 10;
 const MENTION_LOOKUPS_MAX = 25;
 
 export type Deps = {
-  slack: () => Promise<Slack>;
+  slack: (workspace: Workspace) => Promise<Slack>;
+  workspace: Workspace;
   store: Store;
   now: () => number;
   timezone: string;
@@ -33,7 +34,7 @@ export const readState = (raw: unknown): WaitState | null => {
 
 export const connect = async (deps: Deps): Promise<{ ok: true; slack: Slack; identity: Identity } | { ok: false; error: string }> => {
   try {
-    const slack = await deps.slack();
+    const slack = await deps.slack(deps.workspace);
     return { ok: true, slack, identity: await slack.authTest(AbortSignal.timeout(8000)) };
   } catch (e) {
     return { ok: false, error: e instanceof SlackError && e.isAuth ? `Slack refused the token (${e.code}). Replace it in Settings → Extensions → Slack watch.` : (e instanceof Error ? e.message : String(e)) };
@@ -141,7 +142,7 @@ export const checkWait = async (deps: Deps, wait: { id: string; args: WaitArgs; 
 
   if (!isActive(now, config) || !intervalElapsed(now, state.lastPolledAt, config.minIntervalMs)) return { id: wait.id, fired: false };
 
-  const slack = await deps.slack();
+  const slack = await deps.slack(deps.workspace);
   const identity = await slack.authTest();
   const members = await slack.memberConversations();
   const floor = Math.max(state.cursor - OVERLAP_SECONDS, state.since);
@@ -160,5 +161,5 @@ export const checkWait = async (deps: Deps, wait: { id: string; args: WaitArgs; 
   if (messages.length === 0) return { id: wait.id, fired: false, state: idleState(state, now) };
 
   const file = deliver(deps, { waitId: wait.id, key: checkpointKey(identity), identity, state, messages, capped, now });
-  return { id: wait.id, fired: true, summary: buildSummary(messages, file, capped) };
+  return { id: wait.id, fired: true, summary: buildSummary(messages, file, channelHeader(messages, capped, deps.workspace.name)) };
 };
