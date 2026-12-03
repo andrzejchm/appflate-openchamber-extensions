@@ -39,10 +39,14 @@ test('the token file is found in a parent of the session folder', async () => {
   clean();
   const file = put(proj);
   assert.deepEqual(await findTokenFile(session, '', home, noGit), { ok: true, file });
-  assert.deepEqual(await findTokenFile(session, 'secrets/slack', home, noGit).then((r) => r.ok), false);
-  const custom = put(proj, 'secrets/slack');
-  assert.deepEqual(await findTokenFile(session, 'secrets/slack', home, noGit), { ok: true, file: custom });
-  assert.deepEqual(await findTokenFile(session, custom, home, noGit), { ok: true, file: custom }, 'an absolute path inside a root');
+  const hidden = put(proj, '.secrets/slack');
+  assert.deepEqual(await findTokenFile(session, '.secrets/slack', home, noGit), { ok: true, file: hidden }, 'a hidden folder of a parent');
+  put(proj, 'secrets/slack');
+  assert.equal((await findTokenFile(session, 'secrets/slack', home, noGit)).ok, false, 'a plain folder of a parent can be another project');
+  assert.match(error(await findTokenFile(session, hidden, home, noGit)), /outside this session's project/, 'an absolute path into a parent');
+  const own = put(session, 'secrets/slack');
+  assert.deepEqual(await findTokenFile(session, 'secrets/slack', home, noGit), { ok: true, file: own });
+  assert.deepEqual(await findTokenFile(session, own, home, noGit), { ok: true, file: own }, 'an absolute path inside the session folder');
 });
 
 test('home and anything above it are never searched, and a session in home itself is refused', async () => {
@@ -75,19 +79,46 @@ test('a missing file names only the session\'s own candidates', async () => {
 test('a path outside the roots and a link that escapes them are refused', async () => {
   clean();
   const foreign = put(outside, 'token');
-  assert.match(error(await findTokenFile(session, foreign, home, noGit)), /outside this session's project folders/);
-  assert.match(error(await findTokenFile(session, '../../../../../outside/token', home, noGit)), /outside this session's project folders/);
+  assert.match(error(await findTokenFile(session, foreign, home, noGit)), /outside this session's project/);
+  assert.match(error(await findTokenFile(session, '../../../../../outside/token', home, noGit)), /must not contain \.\. segments/);
+  assert.match(error(await findTokenFile(session, 'a/../.openchamber/slack-token', home, noGit)), /must not contain \.\. segments/);
   mkdirSync(join(session, '.openchamber'), { recursive: true });
   symlinkSync(foreign, join(session, '.openchamber', 'slack-token'));
-  assert.match(error(await findTokenFile(session, '', home, noGit)), /points outside this session's project folders/);
+  assert.match(error(await findTokenFile(session, '', home, noGit)), /points outside/);
 });
 
-test('a link that stays inside the roots is followed to the real file', async () => {
+test('a link that stays inside its own root is followed to the real file, one into a parent is not', async () => {
   clean();
-  const real = put(proj, 'tokens/slack');
+  const real = put(session, 'tokens/slack');
   mkdirSync(join(session, '.openchamber'), { recursive: true });
   symlinkSync(real, join(session, '.openchamber', 'slack-token'));
   assert.deepEqual(await findTokenFile(session, '', home, noGit), { ok: true, file: real });
+  rmSync(join(session, '.openchamber', 'slack-token'));
+  symlinkSync(put(proj, 'tokens/slack'), join(session, '.openchamber', 'slack-token'));
+  assert.match(error(await findTokenFile(session, '', home, noGit)), new RegExp(`points outside ${session}\\.`));
+});
+
+test('a project never reaches a sibling project\'s token', async () => {
+  clean();
+  const stikky = join(home, 'dev', 'stikky');
+  const sibling = put(join(home, 'dev', 'other'));
+  mkdirSync(join(stikky, '.openchamber'), { recursive: true });
+
+  assert.match(error(await findTokenFile(stikky, sibling, home, noGit)), /outside this session's project/, 'an absolute path to the sibling');
+  assert.equal((await findTokenFile(stikky, 'other/.openchamber/slack-token', home, noGit)).ok, false, 'a relative path through the shared parent');
+  assert.ok(!error(await findTokenFile(stikky, 'other/.openchamber/slack-token', home, noGit)).includes(join(home, 'dev', 'other')));
+
+  symlinkSync(sibling, join(stikky, '.openchamber', 'slack-token'));
+  assert.match(error(await findTokenFile(stikky, '', home, noGit)), /points outside/, 'a link in stikky to the sibling');
+  rmSync(join(stikky, '.openchamber', 'slack-token'));
+
+  mkdirSync(join(home, 'dev', '.openchamber'), { recursive: true });
+  symlinkSync(sibling, join(home, 'dev', '.openchamber', 'slack-token'));
+  assert.match(error(await findTokenFile(stikky, '', home, noGit)), /points outside/, 'a link in the shared parent to the sibling');
+  rmSync(join(home, 'dev', '.openchamber', 'slack-token'));
+
+  const shared = put(join(home, 'dev'));
+  assert.deepEqual(await findTokenFile(stikky, '', home, noGit), { ok: true, file: shared }, 'the default file in a parent still works');
 });
 
 test('a session in an external git worktree finds the token in the main checkout', async () => {
@@ -109,6 +140,7 @@ test('a session in an external git worktree finds the token in the main checkout
 
   const file = put(repo);
   assert.deepEqual(await findTokenFile(inWorktree, '', home), { ok: true, file });
+  assert.deepEqual(await findTokenFile(inWorktree, file, home), { ok: true, file }, 'an absolute path inside the main checkout');
   const own = put(worktree);
   assert.deepEqual(await findTokenFile(inWorktree, '', home), { ok: true, file: own }, 'the session side wins');
 });

@@ -1,6 +1,6 @@
 {
   "name": "openchamber-slack-watch",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "OpenChamber waits that wake an agent session on new Slack messages or on new replies in a thread, reading the Slack token from a file in the session's project",
   "private": true,
   "license": "MIT",

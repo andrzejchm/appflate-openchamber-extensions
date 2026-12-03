@@ -1,7 +1,7 @@
 // src/service/main.ts
 import { createServer } from "node:http";
 import { homedir, tmpdir } from "node:os";
-import { join as join2 } from "node:path";
+import { join as join3 } from "node:path";
 
 // ../../node_modules/@openchamber/sdk/dist/scrollbar-style.js
 var GUEST_SCROLLING_ATTRIBUTE = "data-oc-scrolling";
@@ -924,7 +924,7 @@ var createStore = (dir, log2 = () => {
 // src/service/token-file.ts
 import { execFile } from "node:child_process";
 import { lstat, readFile, realpath, stat } from "node:fs/promises";
-import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join as join2, relative, resolve, sep } from "node:path";
 var DEFAULT_TOKEN_FILE = ".openchamber/slack-token";
 var GIT_TIMEOUT_MS = 3e3;
 var TOKEN_FILE_MAX_BYTES = 4096;
@@ -957,12 +957,13 @@ var allowedRoots = async (directory, home, git) => {
   const realHome = await realOrNull(home) ?? resolve(home);
   const info = await git(realDir);
   const toplevel = info === null ? null : await realOrNull(info.toplevel);
-  const roots = ancestry(realDir, realHome, toplevel);
   const main = info === null || basename(info.commonDir) !== ".git" ? null : await realOrNull(dirname(info.commonDir));
+  const projects = [realDir, main].filter((dir) => dir !== null && !isInside(realHome, dir));
+  const dirs = ancestry(realDir, realHome, toplevel);
   if (main !== null) {
-    for (const dir of ancestry(main, realHome, main)) if (!roots.includes(dir)) roots.push(dir);
+    for (const dir of ancestry(main, realHome, main)) if (!dirs.includes(dir)) dirs.push(dir);
   }
-  return roots;
+  return dirs.map((dir) => ({ dir, project: projects.includes(dir) }));
 };
 var isFile = async (path) => {
   try {
@@ -971,23 +972,39 @@ var isFile = async (path) => {
     return false;
   }
 };
+var confinement = (root, name) => {
+  if (root.project) return root.dir;
+  const [first = ""] = name.split(/[\\/]/);
+  return first.startsWith(".") && first !== "." && first !== ".." && name.includes("/") ? join2(root.dir, first) : null;
+};
+var outside = (roots) => `Give a path inside ${roots.filter((root) => root.project).map((root) => root.dir).join(" or ")}.`;
 var findTokenFile = async (directory, tokenFile, home, git = gitInfo) => {
   if (directory === null || directory === "") return { ok: false, error: "This session has no project folder, so there is no Slack token file to read. Start the wait from a session that works in a project." };
   const roots = await allowedRoots(directory, home, git);
   if (roots.length === 0) return { ok: false, error: "The session folder is your home folder or cannot be read, so no Slack token file is looked up there. Start the wait from a session in a project folder." };
   const name = tokenFile.trim() || DEFAULT_TOKEN_FILE;
-  const absolute = isAbsolute(name) ? (await realOrNull(dirname(name)) ?? dirname(resolve(name))) + sep + basename(name) : null;
-  const candidates = [...new Set(absolute !== null ? [absolute] : roots.map((root) => resolve(root, name)))].filter((candidate) => roots.some((root) => isInside(candidate, root)));
-  if (candidates.length === 0) return { ok: false, error: `tokenFile ${name} is outside this session's project folders. Give a path inside ${roots[0]} or one of its parents below your home folder.` };
-  for (const candidate of candidates) {
+  if (isAbsolute(name)) {
+    const real = await realOrNull(name) ?? join2(await realOrNull(dirname(name)) ?? dirname(resolve(name)), basename(name));
+    if (!roots.some((root) => root.project && isInside(real, root.dir))) return { ok: false, error: `tokenFile ${name} is outside this session's project. ${outside(roots)}` };
+    if (!await isFile(real)) return { ok: false, error: `No Slack token file found at ${name}.` };
+    return { ok: true, file: real };
+  }
+  if (name.split(/[\\/]/).includes("..")) return { ok: false, error: `tokenFile ${name} must not contain .. segments. ${outside(roots)}` };
+  const tried = [];
+  for (const root of roots) {
+    const area = confinement(root, name);
+    if (area === null) continue;
+    const candidate = resolve(root.dir, name);
+    if (!isInside(candidate, area) || tried.includes(candidate)) continue;
+    tried.push(candidate);
     if (!await isFile(candidate)) continue;
     const real = await realOrNull(candidate);
-    if (real === null || !roots.some((root) => isInside(real, root))) {
-      return { ok: false, error: `The Slack token file ${candidate} points outside this session's project folders. Put the token in a plain file there instead of a link.` };
+    if (real === null || !isInside(real, area)) {
+      return { ok: false, error: `The Slack token file ${candidate} points outside ${area}. Put the token in a plain file there instead of a link.` };
     }
     return { ok: true, file: real };
   }
-  return { ok: false, error: `No Slack token file found. Looked for: ${candidates.join(", ")}. Put the Slack user token (xoxp-\u2026) alone in ${resolve(roots[0] ?? "", name)} (chmod 600, gitignored).` };
+  return { ok: false, error: `No Slack token file found. Looked for: ${tried.join(", ")}. Put the Slack user token (xoxp-\u2026) alone in ${resolve(roots[0]?.dir ?? "", name)} (chmod 600, gitignored).` };
 };
 var readTokenFile = async (file, known) => {
   const info = await lstat(file).catch(() => null);
@@ -1003,7 +1020,7 @@ var readTokenFile = async (file, known) => {
 // src/service/main.ts
 var PORT = Number(process.env.OPENCHAMBER_SERVICE_PORT);
 var TOKEN = process.env.OPENCHAMBER_SERVICE_TOKEN ?? "";
-var DATA_DIR = process.env.OPENCHAMBER_SERVICE_DATA_DIR ?? join2(tmpdir(), "openchamber-slack-watch");
+var DATA_DIR = process.env.OPENCHAMBER_SERVICE_DATA_DIR ?? join3(tmpdir(), "openchamber-slack-watch");
 var BODY_MAX = 512 * 1024;
 var log = (line) => console.error(line);
 var store = createStore(DATA_DIR, log);

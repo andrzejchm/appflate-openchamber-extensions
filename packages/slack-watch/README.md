@@ -54,7 +54,8 @@ Outside your home folder the walk stops at the top of the folder's git checkout 
 
 - **Worktrees.** A worktree anywhere, `~/worktrees/x` or `/tmp/x`, finds the token in the main checkout without a copy. A file in the worktree itself wins.
 - **Another Slack workspace.** Put that workspace's token in the other project's `.openchamber/slack-token`. Sessions in that project watch that workspace. No extension change and no re-approval.
-- **Another file name.** Give `tokenFile`, relative (looked up the same way) or absolute. An absolute path must lie inside one of the folders above. A link is followed, and its target must lie inside them too.
+- **Another file name.** Give `tokenFile`, relative or absolute. A relative path must not contain `..`. In the session folder and the main checkout it may point anywhere inside that folder. In a parent folder it is looked up only when it starts with a hidden folder, like the default `.openchamber/`, and the file must lie in that hidden folder: a parent also holds other projects. An absolute path must lie inside the session folder or the main checkout, never only inside a parent.
+- **Links.** A link is followed, and its target must stay where the link's own folder allows: inside the session folder or main checkout it was found in, or inside the parent's hidden folder. A link to another project's token is refused.
 
 When nothing is found, the start is refused with the paths it tried. A token Slack refuses (`invalid_auth`) refuses the start with the Slack error code and the file's path, never the token. The wait keeps the file's path, team and user in its state, never the token.
 
